@@ -1,4 +1,6 @@
+import ast
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 
@@ -22,6 +24,26 @@ def capture(path, pages):
 
 def local_sample_spec():
     return {"run": "synthetic-run", "sha256": "0" * 64, "pages": [1, 2], "blocks": None, "target": False}
+
+
+def test_offline_runner_rejects_two_stage_configuration():
+    class LegacyConfig:
+        def __init__(self, experimental_cross_page_context=False):
+            pass
+
+    validation.require_legacy_translation_config(LegacyConfig)
+    config_path = Path(__file__).resolve().parents[3] / "babeldoc" / "format" / "pdf" / "translation_config.py"
+    module = ast.parse(config_path.read_text(encoding="utf-8"))
+    config = next(node for node in module.body if isinstance(node, ast.ClassDef) and node.name == "TranslationConfig")
+    initializer = next(node for node in config.body if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+    parameters = [inspect.Parameter(node.arg, inspect.Parameter.KEYWORD_ONLY)
+                  for node in initializer.args.args[1:] + initializer.args.kwonlyargs]
+
+    class TwoStageConfig:
+        __signature__ = inspect.Signature(parameters)
+
+    with pytest.raises(ValueError, match="does not support the two-stage"):
+        validation.require_legacy_translation_config(TwoStageConfig)
 
 
 def test_local_manifest_loads_and_checks_selected_input(tmp_path):

@@ -1,4 +1,4 @@
-"""Local, single-attempt DeepSeek proxy for cross-page product validation."""
+"""Local, single-attempt DeepSeek proxy for the legacy cross-page protocol."""
 
 import argparse
 import hashlib
@@ -162,6 +162,13 @@ class SingleRequestProxy:
         ):
             raise RejectedRequestError("unsupported request")
         prompt = messages[0]["content"]
+        if (
+            "Metadata: " in prompt
+            and " Formula markers and source characters: " in prompt
+        ) or prompt.startswith(
+            "Translate each JSON array item as a complete logical text into fluent "
+        ):
+            raise RejectedRequestError("unsupported cross-boundary protocol")
         if len(prompt.encode("utf-8")) > MAX_REQUEST_BYTES // 2:
             raise RejectedRequestError("request too large")
         if INPUT_MARKER not in prompt:

@@ -1,5 +1,11 @@
 # Offline cross-page sample validation
 
+These tools support the earlier single-stage cross-page protocol. The merged
+two-stage cross-boundary implementation uses different selection and translation
+requests. The runner rejects its configuration, and the proxy rejects its known
+request formats; neither tool validates that implementation. Existing sample
+results apply only to the package on which they were recorded.
+
 `crosspage_offline_validation.py` reruns selected, locally held two-page PDF
 inputs with a synthetic translator. It reads input names from historical
 `summary.json` records and checks a caller-supplied SHA-256 before opening each

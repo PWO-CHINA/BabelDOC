@@ -4,6 +4,7 @@ import argparse
 import codecs
 import contextlib
 import hashlib
+import inspect
 import ipaddress
 import json
 import logging
@@ -45,6 +46,11 @@ def package_digest(package):
 def normalized(text):
     text = re.sub(r"<[^>]*>|\{v\d+\}", "", text)
     return re.sub(r"\W+", "", text, flags=re.UNICODE).casefold()
+
+
+def require_legacy_translation_config(config_class):
+    if "cross_boundary_max_input_tokens" in inspect.signature(config_class).parameters:
+        raise ValueError("The offline runner does not support the two-stage cross-boundary protocol")
 
 
 def synthetic_text(text, mode):
@@ -840,6 +846,7 @@ def run_sample(source, target, output, label, spec, capture_stages=False, transl
     from babeldoc.format.pdf.translation_config import WatermarkOutputMode
     from babeldoc.translator.translator import BaseTranslator
 
+    require_legacy_translation_config(TranslationConfig)
     counts = {
         "synthetic_calls": 0,
         "synthetic_plain_calls": 0,
@@ -1043,6 +1050,12 @@ def main():
     logging.disable(logging.CRITICAL)
     import babeldoc
     import babeldoc._rust_il as native
+    from babeldoc.format.pdf.translation_config import TranslationConfig
+
+    try:
+        require_legacy_translation_config(TranslationConfig)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
 
     module_path = Path(babeldoc.__file__).resolve()
     native_path = Path(native.__file__).resolve()

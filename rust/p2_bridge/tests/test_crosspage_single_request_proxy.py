@@ -104,6 +104,34 @@ def test_changed_target_prompt_never_uses_provider(tmp_path):
     assert not (tmp_path / "attempt").exists()
 
 
+@pytest.mark.parametrize(
+    "new_prompt",
+    [
+        "Select a boundary. Metadata: {} Formula markers and source characters: []",
+        "Translate each JSON array item as a complete logical text into fluent zh. Input: []",
+    ],
+)
+@pytest.mark.parametrize("append_legacy_prompt", [False, True])
+@pytest.mark.parametrize("offline_prepare", [False, True])
+def test_two_stage_prompts_never_reach_provider(tmp_path, new_prompt, append_legacy_prompt, offline_prepare):
+    prompt = new_prompt + ("\n" + target_prompt() if append_legacy_prompt else "")
+    calls = []
+    proxy = proxy_module.SingleRequestProxy(
+        TARGET,
+        tmp_path / "attempt",
+        "private-key",
+        None if offline_prepare else hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        lambda *arguments: calls.append(arguments),
+        offline_prepare=offline_prepare,
+    )
+    with pytest.raises(proxy_module.RejectedRequestError, match="unsupported cross-boundary protocol"):
+        proxy.handle(request(prompt))
+    assert not calls
+    assert proxy.counts["provider_attempts"] == 0
+    assert proxy.prepared_prompt is None
+    assert not (tmp_path / "attempt").exists()
+
+
 def test_offline_prepare_records_only_prompt_identity_and_never_sends(tmp_path):
     calls = []
     proxy = proxy_module.SingleRequestProxy(
