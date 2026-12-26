@@ -36,6 +36,13 @@ static REFERENCE_PAGES_DOI: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*\d{1,5}\s*[-–—]\s*\d{1,5}\.\s+doi:10\.\d{4,9}/\S+\s*$")
         .expect("literal reference pages and DOI regex")
 });
+static NUMBERED_PUBLICATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:\d{1,4}[.)]|\[\d{1,4}\])\s+\p{Lu}[\p{L}'’.-]+,\s*(?:\p{Lu}\.\s*){1,4}",
+        r"[^.]+\.\s+\p{Lu}[\p{L}\p{M}\s.&'’()-]{1,120}\s+\d{1,4}\s*[, :]\s*\d+\s*[-–—]\s*\d+",
+        r"\s+\((?:18|19|20)\d{2}[a-z]?\)\.\s*(?:(?i:doi:10\.)\d{4,9}/\S+\s*)?$",
+    )).expect("literal numbered publication regex")
+});
 static AUTHOR_YEAR_PUBLICATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\b(?:18|19|20)\d{2}[a-z]?\)\.\s*.{8,}?\.\s+\p{L}[\p{L}\p{M}\s.&'’()-]{1,120}?\s+\d{1,4}(?:\s*\(\d+\))?\s*[, :]\s*\d+\s*[-–—]\s*\d+\s*\.?")
         .expect("literal author-year publication regex")
@@ -611,6 +618,61 @@ fn adjacent_numbered_reference_ranges(
     Ok(result)
 }
 
+// Wide layouts can have nearby edges even when their left margins are far apart.
+// Require a complete citation in the next layout at a similar height. Bottom-to-top
+// transitions remain subject to the separate wide-column crop checks.
+fn aligned_column_reference_ranges(
+    page: &Page,
+    previous: &P,
+    current: &P,
+    text: &str,
+    characters: &[C],
+    offsets: &[usize],
+    bounds: &B,
+    view: &View<'_>,
+) -> Result<Vec<crate::shared::bibliography::ReferenceRange>, StageError> {
+    use crate::shared::bibliography::{ReferenceRange, numbered_reference_candidates};
+
+    if previous.layout_label(view)?.as_deref() != Some("bibliography")
+        || current.layout_label(view)?.as_deref() != Some("plain text") {
+        return Ok(Vec::new());
+    }
+    let (Some(from), Some(to)) = (previous.layout_id(view)?, current.layout_id(view)?) else { return Ok(Vec::new()) };
+    let Some(prior) = previous.r#box(view)? else { return Ok(Vec::new()) };
+    let (Some(px), Some(py), Some(x), Some(y)) = (prior.x(view)?, prior.y2(view)?, bounds.x, bounds.y2)
+        else { return Ok(Vec::new()) };
+    if from == to || ![px, py, x, y].iter().all(|v| v.is_finite()) || x <= px + 400.0 || (y - py).abs() > 80.0 {
+        return Ok(Vec::new());
+    }
+    let layouts = layouts(page, view)?;
+    let right = layouts.iter().find(|layout| layout.id == Some(from)).and_then(|layout| layout.r#box.as_ref()?.x2);
+    if !right.is_some_and(|edge| edge > px && (0.0..=400.0).contains(&(x - edge))) {
+        return Ok(Vec::new());
+    }
+    let before = text_chars(&all_chars(previous, view)?, view)?;
+    let Some(last) = numbered_reference_candidates(&before).into_iter().next()
+        .filter(|m| before[..m.start].trim().is_empty()) else { return Ok(Vec::new()) };
+    let mut matches = numbered_reference_candidates(text).into_iter()
+        .filter(|m| last.number.checked_add(1) == Some(m.number));
+    let Some(mut next) = matches.next() else { return Ok(Vec::new()) };
+    if matches.next().is_some()
+        || ((1800..=2099).contains(&next.number) && !text[next.start..].starts_with('['))
+        || !reference_start_position(characters, offsets, next.start, x, view)? {
+        return Ok(Vec::new());
+    }
+    next.end = reference_end_before_following_text(text, next.start, text.len(), characters, offsets, view)?;
+    if !NUMBERED_PUBLICATION.is_match(&text[next.start..next.end]) { return Ok(Vec::new()) }
+    let prefix = &text[..next.start];
+    if prefix.trim().is_empty() { return Ok(vec![next]) }
+    if !reference_start_follows_previous_line(characters, offsets, next.start, view)? { return Ok(Vec::new()) }
+    let dated = REFERENCE_YEAR.is_match(&before);
+    if (dated && before.trim_end().ends_with(',') && REFERENCE_PAGES_DOI.is_match(prefix))
+        || (!dated && REFERENCE_YEAR.is_match(prefix) && REFERENCE_VOLUME_PAGES.is_match(prefix)) {
+        return Ok(vec![ReferenceRange { number: last.number, start: 0, end: next.start }, next]);
+    }
+    Ok(Vec::new())
+}
+
 fn split_reference_paragraphs(
     paragraphs: &[P],
     page: &Page,
@@ -634,11 +696,22 @@ fn split_reference_paragraphs(
         let offsets = reference_character_offsets(&characters, view)?;
         let bounds = box_read(&need(paragraph.r#box(view)?, "paragraph.box")?, view)?;
         let left = need(bounds.x, "paragraph.x")?;
+        let mut unverified_starts = std::collections::BTreeSet::new();
         let mut ranges = numbered_reference_ranges(&text, &characters, &offsets, view)?;
         if ranges.is_empty() && !contexts.is_empty() {
             ranges = adjacent_numbered_reference_ranges(&text, &characters, &offsets, contexts, &bounds, view)?;
+            if ranges.is_empty() && paragraph_index > 0 {
+                ranges = aligned_column_reference_ranges(
+                    page, &paragraphs[paragraph_index - 1], paragraph, &text, &characters, &offsets, &bounds, view,
+                )?;
+                // A publication-like continuation without an explicit identifier needs review.
+                if let [fragment, _] = ranges.as_slice() {
+                    if !REFERENCE_PAGES_DOI.is_match(&text[..fragment.end]) {
+                        unverified_starts.insert(fragment.start);
+                    }
+                }
+            }
         }
-        let mut unverified_starts = std::collections::BTreeSet::new();
         if ranges.is_empty() && crate::shared::bibliography::starts_author_year_reference(&text) {
             let candidates = crate::shared::bibliography::author_year_candidates(&text);
             let mut starts = Vec::new();
