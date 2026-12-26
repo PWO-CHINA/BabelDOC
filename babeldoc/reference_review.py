@@ -85,8 +85,11 @@ def _publish_review(path, report):
             json.dump(report, stream, ensure_ascii=False, indent=2)
         os.link(temporary, path)
     finally:
-        if temporary is not None and temporary.exists():
-            temporary.unlink()
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove temporary reference report %s", temporary)
 
 
 def register(config, record):

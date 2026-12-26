@@ -8,10 +8,12 @@ import math
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import time
 from asyncio import CancelledError
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -32,6 +34,7 @@ from babeldoc.format.pdf.document_il.backend.pdf_creater import PDFCreater
 from babeldoc.format.pdf.document_il.backend.pdf_creater import reproduce_cmap
 from babeldoc.format.pdf.document_il.utils.fontmap import FontMapper
 from babeldoc.format.pdf.result_merger import ResultMerger
+from babeldoc.format.pdf.result_merger import track_new_output
 from babeldoc.format.pdf.split_manager import SplitManager
 from babeldoc.format.pdf.translation_config import TranslateResult
 from babeldoc.format.pdf.translation_config import TranslationConfig
@@ -788,7 +791,10 @@ class CandidateOutputRollbackError(OSError):
     def __init__(self, original_error, restore_failures):
         self.original_error = original_error
         self.restore_failures = tuple(restore_failures)
-        recovery = "; ".join(f"{target} (baseline backup: {backup})" for target, backup, _error in self.restore_failures)
+        recovery = "; ".join(
+            f"{target} (baseline backup: {backup})" if backup else f"{target} (remove new output)"
+            for target, backup, _error in self.restore_failures
+        )
         super().__init__(f"Candidate publication failed; baseline output restoration is incomplete: {recovery}")
 
 
@@ -890,7 +896,7 @@ def _persist_cross_boundary_report(
         report["publication_failure"] = {
             "original_error_type": type(error.original_error).__name__,
             "restore_failures": [
-                {"target": str(target), "backup": str(backup), "error_type": type(failure).__name__, "reason": str(failure)}
+                {"target": str(target), "backup": str(backup) if backup else None, "error_type": type(failure).__name__, "reason": str(failure)}
                 for target, backup, failure in error.restore_failures
             ],
         }
@@ -1007,20 +1013,15 @@ def _candidate_result(result, report):
         resolved = path.resolve()
         if resolved in baseline_paths or resolved in used_candidates:
             raise ValueError(f"candidate {key} output aliases another output")
+        if path.is_symlink() or resolved.parent != Path(old_primary or old_no_watermark).resolve().parent:
+            raise ValueError(f"unsafe candidate {key} path")
         used_candidates.add(resolved)
-        if old_primary and old_no_watermark and old_primary != old_no_watermark:
-            with tempfile.NamedTemporaryFile(
-                dir=path.parent, prefix=f".{path.stem}.variant-", suffix=".pdf", delete=False
-            ) as temporary:
-                variant = Path(temporary.name)
-            shutil.copyfile(path, variant)
-            setattr(candidate, no_watermark, variant)
+        # Both names represent the same content. Finalize the PDF and its review
+        # once, then let the merger or publisher materialize distinct targets.
+        if old_no_watermark:
+            setattr(candidate, no_watermark, path)
+        if old_primary:
             setattr(candidate, primary, path)
-        else:
-            if old_no_watermark:
-                setattr(candidate, no_watermark, path)
-            if old_primary:
-                setattr(candidate, primary, path)
     return candidate
 
 
@@ -1069,11 +1070,19 @@ def _merge_candidate_parts(config, results, reports):
     for part_index, _offset, report in reports:
         baseline = results[part_index]
         candidate = _candidate_result(baseline, report)
+        if candidate is not None:
+            # The merger treats unavailable reviews as optional. Reject invalid
+            # candidate reports before they can be mistaken for absent ones.
+            for path in {candidate.mono_pdf_path, candidate.dual_pdf_path} - {None}:
+                if review := _adjacent_review(path):
+                    _candidate_review(review, path)
         candidate_results[part_index] = candidate or baseline
         changed = changed or candidate is not None
     if not changed:
         return None
     merge_dir = Path(config.working_dir) / "boundary-candidate-merge"
+    if merge_dir.is_symlink() or merge_dir.resolve().parent != Path(config.working_dir).resolve():
+        raise ValueError("unsafe candidate merge directory")
     merge_dir.mkdir(exist_ok=True)
     merge_config = copy.copy(config)
     merge_config.output_dir = merge_dir
@@ -1086,11 +1095,54 @@ def _merge_candidate_parts(config, results, reports):
     return merged
 
 
+def _adjacent_review(pdf):
+    path = pdf.with_suffix(pdf.suffix + ".reference-review.json")
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode) or path.resolve().parent != pdf.resolve().parent:
+        raise ValueError("Unsafe reference report path")
+    return path
+
+
+def _candidate_review(review, pdf):
+    """Read a bounded, stable report and verify the bytes destined for publication."""
+    from babeldoc.reference_review import _decode_review
+    from babeldoc.reference_review import _pdf_digest
+    from babeldoc.reference_review import _read_review
+
+    content, _ = _read_review(review)
+    if _decode_review(content).get("output_sha256") != _pdf_digest(pdf)[0]:
+        raise ValueError("Candidate reference report does not match the PDF")
+    return content
+
+
 def _publish_candidate_outputs(pm, baseline, candidate):
     prepared = []
     destinations = {}
     published = []
     rollback_failed = False
+
+    def prepare(target: Path, source: Path | bytes | None, *, existing=True):
+        # A missing backup denotes a creation. A missing stage denotes removal.
+        backup = staged = None
+        if existing:
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.baseline-", delete=False) as file:
+                backup = Path(file.name)
+        prepared.append((target, backup, None))
+        if backup is not None:
+            shutil.copyfile(target, backup)
+        if source is not None:
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.candidate-", delete=False) as file:
+                staged = Path(file.name)
+            prepared[-1] = (target, backup, staged)
+            if isinstance(source, bytes):
+                staged.write_bytes(source)
+            else:
+                shutil.copyfile(source, staged)
+        return staged
+
     try:
         for name in ("mono_pdf_path", "dual_pdf_path", "no_watermark_mono_pdf_path", "no_watermark_dual_pdf_path"):
             target = getattr(baseline, name, None)
@@ -1100,43 +1152,55 @@ def _publish_candidate_outputs(pm, baseline, candidate):
             if not target or not source:
                 raise ValueError(f"missing candidate or baseline {name}")
             target, source = Path(target), Path(source)
+            if any(path.is_symlink() or not path.is_file() for path in (source, target)):
+                raise ValueError(f"unsafe PDF path for {name}")
             target_key, source_key = target.resolve(), source.resolve()
-            if target_key == source_key:
+            if source_key == target_key or source_key in destinations or target_key in destinations.values():
                 raise ValueError(f"candidate aliases baseline {name}")
             if target_key in destinations:
                 if destinations[target_key] != source_key:
                     raise ValueError(f"conflicting candidate for {name}")
                 continue
             destinations[target_key] = source_key
-            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.baseline-", delete=False) as file:
-                backup = Path(file.name)
-            prepared.append((target, backup, None))
-            shutil.copyfile(target, backup)
-            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.candidate-", delete=False) as file:
-                staged = Path(file.name)
-            prepared[-1] = (target, backup, staged)
-            shutil.copyfile(source, staged)
+            old_review = _adjacent_review(target)
+            review = _adjacent_review(source)
+            if old_review and not review:
+                prepare(old_review, None)
+            staged_pdf = prepare(target, source)
+            if review:
+                content = _candidate_review(review, staged_pdf)
+                destination = target.with_suffix(target.suffix + ".reference-review.json")
+                prepare(destination, content, existing=old_review is not None)
+
         pm.raise_if_cancelled()
         for target, backup, staged in prepared:
             pm.raise_if_cancelled()
-            staged.replace(target)
+            if staged is None:
+                target.unlink()
+            elif backup is None:
+                os.link(staged, target)
+            else:
+                staged.replace(target)
             published.append((target, backup))
         pm.raise_if_cancelled()
     except BaseException as error:
         restore_failures = []
         for target, backup in reversed(published):
             try:
-                backup.replace(target)
+                if backup is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    backup.replace(target)
             except OSError as failure:
                 rollback_failed = True
                 restore_failures.append((target, backup, failure))
-                logger.exception("Could not restore baseline output; backup retained at %s", backup)
+                logger.exception("Could not restore %s (baseline backup: %s)", target, backup)
         if restore_failures:
             raise CandidateOutputRollbackError(error, restore_failures) from error
         raise
     finally:
         for _target, backup, staged in prepared:
-            if not rollback_failed:
+            if backup is not None and not rollback_failed:
                 try:
                     backup.unlink(missing_ok=True)
                 except OSError:
@@ -2025,48 +2089,42 @@ def _copy_both_mode_outputs(
             raise FileExistsError(f"Output PDF or reference report already exists: {output_path}")
         plans.append((no_watermark_path, output_path, output_review, output_attr))
 
-    published = []
-    for no_watermark_path, output_path, output_review, output_attr in plans:
-        source_digest, source_identity = _pdf_digest(no_watermark_path)
-        temporary_dir = None
-        temporary = None
-        try:
-            temporary_dir = Path(tempfile.mkdtemp(dir=output_path.parent, prefix=output_path.name + ".writing."))
-            temporary = temporary_dir / "output.pdf"
-            with no_watermark_path.open("rb") as source, temporary.open("xb") as target:
-                shutil.copyfileobj(source, target)
-            if (_pdf_digest(no_watermark_path) != (source_digest, source_identity)
-                    or _pdf_digest(temporary)[0] != source_digest or temporary.stat().st_size == 0):
-                raise ValueError("No-watermark PDF changed during copying or was empty")
-            os.link(temporary, output_path)
-        except Exception:
-            if published:
-                logger.error("Both-mode copy failed after publishing outputs: %s", published)
-            raise
-        finally:
-            if temporary_dir is not None:
-                try:
-                    if temporary is not None and temporary.exists():
-                        temporary.unlink()
-                    temporary_dir.rmdir()
-                except OSError:
-                    logger.warning("Could not remove temporary PDF output directory %s", temporary_dir)
-        setattr(result, output_attr, output_path)
-        published.append(output_path)
+    with ExitStack() as rollback:
+        for no_watermark_path, output_path, output_review, _attr in plans:
+            source_digest, source_identity = _pdf_digest(no_watermark_path)
+            with tempfile.TemporaryDirectory(
+                dir=output_path.parent, prefix=output_path.name + ".writing.", ignore_cleanup_errors=True
+            ) as directory:
+                temporary = Path(directory) / "output.pdf"
+                with no_watermark_path.open("rb") as source, temporary.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+                if (_pdf_digest(no_watermark_path) != (source_digest, source_identity)
+                        or _pdf_digest(temporary)[0] != source_digest or temporary.stat().st_size == 0):
+                    raise ValueError("No-watermark PDF changed during copying or was empty")
+                os.link(temporary, output_path)
+                track_new_output(rollback, output_path)
 
-        source_review = no_watermark_path.with_suffix(no_watermark_path.suffix + ".reference-review.json")
-        if source_review.exists() or source_review.is_symlink():
-            try:
-                content, identity = _read_review(source_review)
-                report = _decode_review(content)
-                if (report.get("output_sha256") != source_digest
-                        or _pdf_digest(no_watermark_path) != (source_digest, source_identity)
-                        or _read_review(source_review) != (content, identity)
-                        or _pdf_digest(output_path)[0] != source_digest):
-                    raise ValueError("Source PDF or reference report changed during copying")
-                _publish_review(output_review, report)
-            except Exception:
-                logger.warning("Reference report could not be copied for an output; its status is unknown")
+            source_review = _adjacent_review(no_watermark_path)
+            if source_review:
+                try:
+                    content, identity = _read_review(source_review)
+                    report = _decode_review(content)
+                    if (report.get("output_sha256") != source_digest
+                            or _pdf_digest(no_watermark_path) != (source_digest, source_identity)
+                            or _read_review(source_review) != (content, identity)
+                            or _pdf_digest(output_path)[0] != source_digest):
+                        raise ValueError("Source PDF or reference report changed during copying")
+                except ValueError:
+                    logger.warning("Reference report could not be verified for an output")
+                else:
+                    _publish_review(output_review, report)
+                    track_new_output(rollback, output_review)
+                    continue
+            if output_review.exists() or output_review.is_symlink():
+                raise FileExistsError(f"Unexpected reference report: {output_review}")
+        rollback.pop_all()
+    for _source, output_path, _review, output_attr in plans:
+        setattr(result, output_attr, output_path)
 
 
 def download_font_assets():

@@ -13,6 +13,7 @@ from babeldoc import _rust_il as native
 from babeldoc.assets import embedding_assets_metadata
 from babeldoc.format.pdf import high_level
 from babeldoc.format.pdf.split_manager import PageCountStrategy
+from babeldoc.format.pdf.translation_config import TranslateResult
 from babeldoc.format.pdf.translation_config import TranslationConfig
 from babeldoc.format.pdf.translation_config import WatermarkOutputMode
 from babeldoc.rust_run_context import DocumentRunContext
@@ -330,8 +331,6 @@ def test_async_report_reset_failure_preserves_translated_baseline(tmp_path, monk
 
 
 def test_candidate_requires_every_baseline_output(tmp_path):
-    from babeldoc.format.pdf.translation_config import TranslateResult
-
     baseline = TranslateResult(tmp_path / "mono.pdf", tmp_path / "dual.pdf")
     report = {"candidate_state": "written", "candidate_outputs": {"mono": str(tmp_path / "candidate.pdf")}}
     with pytest.raises(ValueError, match="missing dual"):
@@ -339,8 +338,6 @@ def test_candidate_requires_every_baseline_output(tmp_path):
 
 
 def test_candidate_cannot_alias_baseline(tmp_path):
-    from babeldoc.format.pdf.translation_config import TranslateResult
-
     baseline = TranslateResult(tmp_path / "mono.pdf", None)
     report = {"candidate_state": "written", "candidate_outputs": {"mono": str(baseline.mono_pdf_path)}}
     with pytest.raises(ValueError, match="aliases"):
@@ -371,8 +368,6 @@ def test_report_reset_failure_does_not_reuse_stale_report(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_publish_cleanup_error_does_not_mask_outcome(tmp_path, monkeypatch, cancel):
-    from babeldoc.format.pdf.translation_config import TranslateResult
-
     baseline = TranslateResult(tmp_path / "mono.pdf", None)
     candidate = TranslateResult(tmp_path / "candidate.pdf", None)
     baseline.mono_pdf_path.write_bytes(b"baseline")
@@ -404,8 +399,6 @@ def test_publish_cleanup_error_does_not_mask_outcome(tmp_path, monkeypatch, canc
 
 
 def test_publish_rolls_back_when_second_replace_fails(tmp_path, monkeypatch):
-    from babeldoc.format.pdf.translation_config import TranslateResult
-
     baseline = TranslateResult(tmp_path / "mono.pdf", tmp_path / "dual.pdf")
     candidate = TranslateResult(tmp_path / "candidate-mono.pdf", tmp_path / "candidate-dual.pdf")
     for name, content in ((baseline.mono_pdf_path, b"baseline mono"), (baseline.dual_pdf_path, b"baseline dual"),
@@ -429,8 +422,6 @@ def test_publish_rolls_back_when_second_replace_fails(tmp_path, monkeypatch):
 
 
 def test_cancel_during_publish_restores_baseline(tmp_path):
-    from babeldoc.format.pdf.translation_config import TranslateResult
-
     baseline = TranslateResult(tmp_path / "mono.pdf", tmp_path / "dual.pdf")
     candidate = TranslateResult(tmp_path / "candidate-mono.pdf", tmp_path / "candidate-dual.pdf")
     for name, content in ((baseline.mono_pdf_path, b"baseline mono"), (baseline.dual_pdf_path, b"baseline dual"),
@@ -480,8 +471,6 @@ def test_postprocess_toc_non_io_error_remains_optional(tmp_path, monkeypatch):
 @pytest.mark.parametrize("cancel", [False, True])
 @pytest.mark.parametrize("has_report", [False, True])
 def test_publish_rollback_failure_exposes_recovery_state(tmp_path, monkeypatch, cancel, has_report):
-    from babeldoc.format.pdf.translation_config import TranslateResult
-
     baseline = TranslateResult(tmp_path / "mono.pdf", tmp_path / "dual.pdf")
     candidate = TranslateResult(tmp_path / "candidate-mono.pdf", tmp_path / "candidate-dual.pdf")
     for path, content in ((baseline.mono_pdf_path, b"baseline mono"), (baseline.dual_pdf_path, b"baseline dual"),
@@ -543,3 +532,255 @@ def test_publish_rollback_failure_exposes_recovery_state(tmp_path, monkeypatch, 
     assert recovery["restore_failures"][0]["error_type"] == "OSError"
     if has_report:
         assert report["decisions"][0]["result"] == "unknown"
+
+
+def review_path(pdf):
+    return pdf.with_suffix(".pdf.reference-review.json")
+
+
+def reviewed_pdf(directory, label, *, review=True):
+    from babeldoc.reference_review import write_review
+
+    path = directory / f"{label}.pdf"
+    with pymupdf.open() as document:
+        document.new_page(width=400, height=200).insert_text((30, 70), label)
+        document.save(path)
+    if review:
+        row = {"id": label, "page": 0, "source": label, "box": [20, 110, 380, 150]}
+        write_review(path, SimpleNamespace(reference_review_records={label: row}), None, [])
+    return path
+
+
+def assert_review(pdf, labels):
+    report = json.loads(review_path(pdf).read_bytes())
+    assert report["output_sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
+    assert [row["source"] for row in report["references"]] == labels
+    return report
+
+
+class MergeConfig(SimpleNamespace):
+    def get_output_file_path(self, name):
+        return self.output_dir / name
+
+
+class TestCandidatePublication:
+    @pytest.mark.parametrize("kind", ["mono", "dual"])
+    @pytest.mark.parametrize("old_review", [False, True])
+    def test_publish_bound_review_once_per_target(self, tmp_path, monkeypatch, kind, old_review):
+        target = reviewed_pdf(tmp_path, "baseline", review=old_review)
+        source = reviewed_pdf(tmp_path, "candidate")
+        baseline = TranslateResult(None, None)
+        candidate = TranslateResult(None, None)
+        for prefix in ("", "no_watermark_"):
+            setattr(baseline, f"{prefix}{kind}_pdf_path", target)
+            setattr(candidate, f"{prefix}{kind}_pdf_path", source)
+
+        writes = []
+        replace, link = os.replace, os.link
+
+        def record(operation):
+            def write(src, dst):
+                writes.append(Path(dst))
+                return operation(src, dst)
+            return write
+
+        monkeypatch.setattr(os, "replace", record(replace))
+        monkeypatch.setattr(os, "link", record(link))
+        high_level._publish_candidate_outputs(SimpleNamespace(raise_if_cancelled=lambda: None), baseline, candidate)
+        assert writes == [target, review_path(target)]
+        assert target.read_bytes() == source.read_bytes()
+        assert review_path(target).read_bytes() == review_path(source).read_bytes()
+        assert_review(target, ["candidate"])
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    def test_missing_review_removes_old_report_before_pdf(self, tmp_path, monkeypatch, cancel):
+        target = reviewed_pdf(tmp_path, "old")
+        source = reviewed_pdf(tmp_path, "new", review=False)
+        old = target.read_bytes(), review_path(target).read_bytes()
+        replace = os.replace
+
+        def checked_replace(src, dst):
+            if Path(dst) == target and ".candidate-" in Path(src).name:
+                assert not review_path(target).exists()
+            return replace(src, dst)
+
+        def check():
+            if cancel and target.read_bytes() == source.read_bytes():
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(os, "replace", checked_replace)
+        args = SimpleNamespace(raise_if_cancelled=check), TranslateResult(target, None), TranslateResult(source, None)
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                high_level._publish_candidate_outputs(*args)
+            assert (target.read_bytes(), review_path(target).read_bytes()) == old
+        else:
+            high_level._publish_candidate_outputs(*args)
+            assert target.read_bytes() == source.read_bytes()
+            assert not review_path(target).exists()
+
+    @pytest.mark.parametrize("old_review", [False, True])
+    @pytest.mark.parametrize("cancel", [False, True])
+    def test_undo_in_reverse_order(self, tmp_path, monkeypatch, old_review, cancel):
+        mono = reviewed_pdf(tmp_path, "old mono", review=old_review)
+        dual = reviewed_pdf(tmp_path, "old dual")
+        baseline = TranslateResult(mono, dual)
+        candidate = TranslateResult(reviewed_pdf(tmp_path, "new mono"), reviewed_pdf(tmp_path, "new dual"))
+        original = {p: p.read_bytes() for p in tmp_path.iterdir()}
+        replace, unlink = os.replace, Path.unlink
+        restored = []
+
+        def fail_last_review(src, dst):
+            if ".baseline-" in Path(src).name:
+                restored.append(Path(dst))
+            elif Path(dst) == review_path(dual) and not cancel:
+                raise OSError("review replacement failed")
+            return replace(src, dst)
+
+        def remove(path, *args, **kwargs):
+            if path == review_path(mono):
+                restored.append(path)
+            return unlink(path, *args, **kwargs)
+
+        def check():
+            if cancel and dual.read_bytes() == candidate.dual_pdf_path.read_bytes():
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(os, "replace", fail_last_review)
+        monkeypatch.setattr(Path, "unlink", remove)
+        with pytest.raises(asyncio.CancelledError if cancel else OSError):
+            high_level._publish_candidate_outputs(SimpleNamespace(raise_if_cancelled=check), baseline, candidate)
+        assert restored == [dual, review_path(mono), mono]
+        assert {p: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+    def test_restore_failure_retains_original_review(self, tmp_path, monkeypatch):
+        target = reviewed_pdf(tmp_path, "baseline")
+        source = reviewed_pdf(tmp_path, "candidate")
+        old_pdf, old_review = target.read_bytes(), review_path(target).read_bytes()
+        replace = os.replace
+
+        def fail_restore(src, dst):
+            if ".baseline-" in Path(src).name and Path(dst) == review_path(target):
+                raise OSError("cannot restore review")
+            return replace(src, dst)
+
+        def check():
+            if review_path(target).read_bytes() != old_review:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(os, "replace", fail_restore)
+        with pytest.raises(high_level.CandidateOutputRollbackError) as caught:
+            high_level._publish_candidate_outputs(
+                SimpleNamespace(raise_if_cancelled=check), TranslateResult(target, None), TranslateResult(source, None)
+            )
+        (path, backup, failure), = caught.value.restore_failures
+        assert path == review_path(target) and backup.read_bytes() == old_review
+        assert str(backup) in str(caught.value) and str(failure) == "cannot restore review"
+        assert isinstance(caught.value.original_error, asyncio.CancelledError)
+        assert target.read_bytes() == old_pdf
+
+    @pytest.mark.parametrize("problem", ["stale", "malformed", "unsafe", "alias"])
+    def test_invalid_candidate_rejected_before_any_write(self, tmp_path, monkeypatch, problem):
+        target = reviewed_pdf(tmp_path, "baseline")
+        source = reviewed_pdf(tmp_path, "candidate")
+        baseline, candidate = TranslateResult(target, None), TranslateResult(source, None)
+        if problem == "stale":
+            review_path(source).write_bytes(review_path(target).read_bytes())
+        elif problem == "malformed":
+            review_path(source).write_text("{}", encoding="utf-8")
+        elif problem == "unsafe":
+            resolve = Path.resolve
+
+            def redirect(path, *args, **kwargs):
+                if path == review_path(source):
+                    return tmp_path.parent / path.name
+                return resolve(path, *args, **kwargs)
+            monkeypatch.setattr(Path, "resolve", redirect)
+        else:
+            candidate.no_watermark_mono_pdf_path = reviewed_pdf(tmp_path, "conflicting")
+        original = {p: p.read_bytes() for p in tmp_path.iterdir()}
+        monkeypatch.setattr(os, "replace", lambda *_: pytest.fail("unexpected replacement"))
+        with pytest.raises(ValueError):
+            high_level._publish_candidate_outputs(SimpleNamespace(raise_if_cancelled=lambda: None), baseline, candidate)
+        assert {p: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+    @pytest.mark.parametrize("split", [False, True])
+    def test_both_variants_preserve_candidate_records(self, tmp_path, monkeypatch, split):
+        baseline = TranslateResult(reviewed_pdf(tmp_path, "original"), None)
+        baseline.no_watermark_mono_pdf_path = reviewed_pdf(tmp_path, "original plain")
+        source = reviewed_pdf(tmp_path, "replacement")
+        report = {"candidate_state": "written", "candidate_outputs": {"mono": str(source)}}
+        expected = ["replacement"]
+        if split:
+            config = MergeConfig(input_file="paper.pdf", working_dir=tmp_path, lang_out="en", debug=False,
+                                 no_mono=False, no_dual=True, watermark_output_mode=WatermarkOutputMode.Both)
+            parts = {0: baseline, 1: TranslateResult(reviewed_pdf(tmp_path, "unchanged"), None)}
+            monkeypatch.setattr(high_level.PDFCreater, "subset_fonts_in_subprocess", lambda pdf, *_a, **_k: pdf)
+            monkeypatch.setattr(high_level.PDFCreater, "save_pdf_with_timeout", lambda pdf, path, **_k: pdf.save(path))
+            candidate = high_level._merge_candidate_parts(config, parts, [(0, 0, report), (1, 1, {})])
+            assert candidate.mono_pdf_path.parent == tmp_path / "boundary-candidate-merge"
+            expected.append("unchanged")
+        else:
+            candidate = high_level._candidate_result(baseline, report)
+        high_level._publish_candidate_outputs(SimpleNamespace(raise_if_cancelled=lambda: None), baseline, candidate)
+        for path in (baseline.mono_pdf_path, baseline.no_watermark_mono_pdf_path):
+            review = assert_review(path, expected)
+            if split:
+                assert [row["output_page"] for row in review["references"]] == [1, 2]
+
+    @pytest.mark.parametrize("split", [False, True])
+    def test_later_output_failure_removes_new_pairs(self, tmp_path, monkeypatch, split):
+        mono = reviewed_pdf(tmp_path, "sample.no_watermark.en.mono")
+        dual = reviewed_pdf(tmp_path, "sample.no_watermark.en.dual")
+        result = TranslateResult(mono, dual)
+        config = MergeConfig(input_file="sample.pdf", output_dir=tmp_path, lang_out="en", debug=False,
+                             no_mono=False, no_dual=False, watermark_output_mode=WatermarkOutputMode.Both,
+                             save_auto_extracted_glossary=False)
+        original = {p: p.read_bytes() for p in tmp_path.iterdir()}
+        link = os.link
+
+        def fail_dual(src, dst):
+            if Path(dst).name == "sample.en.dual.pdf":
+                raise OSError("dual publication failed")
+            return link(src, dst)
+
+        monkeypatch.setattr(os, "link", fail_dual)
+        with pytest.raises(OSError, match="dual publication failed"):
+            if split:
+                config.watermark_output_mode = WatermarkOutputMode.Watermarked
+                monkeypatch.setattr(high_level.PDFCreater, "subset_fonts_in_subprocess", lambda pdf, *_a, **_k: pdf)
+                monkeypatch.setattr(high_level.PDFCreater, "save_pdf_with_timeout", lambda pdf, path, **_k: pdf.save(path))
+                high_level.ResultMerger(config).merge_results({0: result})
+            else:
+                high_level._copy_both_mode_outputs(result, config)
+        assert result.mono_pdf_path == mono and result.dual_pdf_path == dual
+        assert {p: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+
+    def test_split_rejects_stale_candidate_before_merge(self, tmp_path):
+        target = reviewed_pdf(tmp_path, "original")
+        source = reviewed_pdf(tmp_path, "replacement")
+        review_path(source).write_bytes(review_path(target).read_bytes())
+        report = {"candidate_state": "written", "candidate_outputs": {"mono": str(source)}}
+        with pytest.raises(ValueError, match="does not match"):
+            high_level._merge_candidate_parts(
+                SimpleNamespace(working_dir=tmp_path), {0: TranslateResult(target, None)}, [(0, 0, report)]
+            )
+        assert not (tmp_path / "boundary-candidate-merge").exists()
+        assert_review(target, ["original"])
+
+    def test_report_cleanup_failure_does_not_lose_published_pair(self, tmp_path, monkeypatch):
+        source = reviewed_pdf(tmp_path, "sample.no_watermark.en.mono")
+        result = TranslateResult(source, None)
+        unlink = Path.unlink
+
+        def fail_cleanup(path, *args, **kwargs):
+            if path.name.endswith(".writing"):
+                raise OSError("temporary file is busy")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", fail_cleanup)
+        config = SimpleNamespace(watermark_output_mode=WatermarkOutputMode.Both, lang_out="en")
+        high_level._copy_both_mode_outputs(result, config)
+        assert result.mono_pdf_path == tmp_path / "sample.en.mono.pdf"
+        assert_review(result.mono_pdf_path, ["sample.no_watermark.en.mono"])

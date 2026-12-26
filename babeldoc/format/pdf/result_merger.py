@@ -1,6 +1,8 @@
+import concurrent.futures
 import logging
 import os
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from pymupdf import Document
@@ -13,11 +15,25 @@ from babeldoc.format.pdf.translation_config import WatermarkOutputMode
 logger = logging.getLogger(__name__)
 
 
+def track_new_output(rollback, path):
+    """Undo only files this batch created, never a concurrent replacement."""
+    if rollback is None:
+        return
+    identity = path.lstat()
+
+    def remove():
+        if path.exists() and os.path.samestat(identity, path.lstat()):
+            path.unlink()
+
+    rollback.callback(remove)
+
+
 class ResultMerger:
     """Handles merging of split translation results"""
 
     def __init__(self, translation_config: TranslationConfig):
         self.config = translation_config
+        self._rollback = None
 
     def merge_results(
         self, results: dict[int, TranslateResult | None]
@@ -128,19 +144,17 @@ class ResultMerger:
                     )
 
         merged_paths = {}
-        for attribute, paths, filename, tag in plans:
+        with ExitStack() as rollback:
+            self._rollback = rollback
             try:
-                merged_path = self._merge_pdfs(paths, filename, tag=tag)
-                if not merged_path:
-                    raise OSError(f"failed to merge {attribute}")
-                merged_paths[attribute] = merged_path
-            except Exception:
-                if merged_paths:
-                    logger.error(
-                        "Split merge failed after publishing outputs: %s",
-                        list(merged_paths.values()),
-                    )
-                raise
+                for attribute, paths, filename, tag in plans:
+                    merged_path = self._merge_pdfs(paths, filename, tag=tag)
+                    if not merged_path:
+                        raise OSError(f"failed to merge {attribute}")
+                    merged_paths[attribute] = merged_path
+            finally:
+                self._rollback = None
+            rollback.pop_all()
         for attribute, original in aliases.items():
             merged_paths[attribute] = merged_paths[original]
 
@@ -227,6 +241,7 @@ class ResultMerger:
             if not temporary.is_file() or temporary.stat().st_size == 0:
                 raise OSError("PDF save did not produce a nonempty file")
             os.link(temporary, output_path)
+            track_new_output(self._rollback, output_path)
         finally:
             if temporary_dir is not None:
                 try:
@@ -249,11 +264,16 @@ class ResultMerger:
                     output_path,
                 )
             else:
+                track_new_output(self._rollback, report_path)
                 logger.info(
                     "Reference report merge returned a result for %s; consult its status",
                     output_path,
                 )
+        except concurrent.futures.CancelledError:
+            raise
         except Exception:
+            if report_path.exists() or report_path.is_symlink():
+                raise
             logger.warning(
                 "Reference report merge failed for %s; report coverage is unverified",
                 output_path,
