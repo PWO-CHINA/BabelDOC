@@ -4,6 +4,8 @@ import copy
 import hashlib
 import json
 import logging
+import math
+import os
 import re
 import shutil
 import tempfile
@@ -548,14 +550,142 @@ def fix_null_page_content(doc: Document) -> list[int]:
     return invalid_page
 
 
+def _named_destinations(doc: Document) -> dict:
+    mupdf = pymupdf.mupdf
+    pdf = mupdf.pdf_document_from_fz_document(doc)
+    catalog = mupdf.pdf_dict_gets(mupdf.pdf_trailer(pdf), "Root")
+    names = {}
+    visited = set()
+    page_xrefs = {doc.page_xref(number): number for number in range(doc.page_count)}
+
+    def add(name, destination):
+        if name in names:
+            names[name] = None
+            return
+        if destination.pdf_is_dict():
+            destination = mupdf.pdf_dict_gets(destination, "D")
+        if not destination.pdf_is_array() or destination.pdf_array_len() < 3:
+            names[name] = None
+            return
+        page = page_xrefs.get(destination.pdf_array_get(0).pdf_to_num())
+        mode = destination.pdf_array_get(1)
+        if page is None or not mode.pdf_is_name():
+            names[name] = None
+            return
+        mode_name = mode.pdf_to_name()
+        if mode_name == "XYZ" and destination.pdf_array_len() == 5:
+            coords = [destination.pdf_array_get(index) for index in (2, 3, 4)]
+            if not all(value.pdf_is_number() for value in coords):
+                names[name] = None
+                return
+            x, y, zoom = [value.pdf_to_real() for value in coords]
+        elif mode_name == "FitH" and destination.pdf_array_len() == 3 and destination.pdf_array_get(2).pdf_is_number():
+            x = doc[page].cropbox.x0
+            y = destination.pdf_array_get(2).pdf_to_real()
+            zoom = 0.0
+        else:
+            names[name] = None
+            return
+        if not all(math.isfinite(value) for value in (x, y, zoom)) or zoom < 0:
+            names[name] = None
+            return
+        point = pymupdf.Point(x, y) * doc[page].transformation_matrix * doc[page].rotation_matrix
+        if not all(math.isfinite(value) for value in (point.x, point.y)) or not doc[page].rect.contains(point):
+            names[name] = None
+            return
+        names[name] = {"page": page, "to": point, "zoom": zoom}
+
+    old = mupdf.pdf_dict_gets(catalog, "Dests")
+    if old.pdf_is_dict():
+        for index in range(old.pdf_dict_len()):
+            key = old.pdf_dict_get_key(index)
+            if not key.pdf_is_name():
+                raise ValueError("invalid destination name")
+            add(key.pdf_to_name(), old.pdf_dict_get_val(index))
+
+    def visit(node):
+        number = node.pdf_to_num()
+        if number:
+            if number in visited:
+                raise ValueError("cyclic or repeated destination name tree node")
+            visited.add(number)
+        if not node.pdf_is_dict():
+            raise ValueError("invalid destination name tree")
+        entries = mupdf.pdf_dict_gets(node, "Names")
+        if entries.pdf_is_array():
+            if entries.pdf_array_len() % 2:
+                raise ValueError("invalid destination name pairs")
+            for index in range(0, entries.pdf_array_len(), 2):
+                key = entries.pdf_array_get(index)
+                if not key.pdf_is_string():
+                    raise ValueError("invalid destination name key")
+                add(key.pdf_to_text_string(), entries.pdf_array_get(index + 1))
+        kids = mupdf.pdf_dict_gets(node, "Kids")
+        if kids.pdf_is_array():
+            for index in range(kids.pdf_array_len()):
+                visit(kids.pdf_array_get(index))
+
+    names_root = mupdf.pdf_dict_gets(catalog, "Names")
+    tree = mupdf.pdf_dict_gets(names_root, "Dests") if names_root.pdf_is_dict() else None
+    if tree is not None and not tree.pdf_is_null():
+        visit(tree)
+    return names
+
+
 def retain_safe_links(doc: Document, pages=None) -> None:
+    try:
+        destinations = _named_destinations(doc)
+    except Exception:
+        logger.warning("Could not safely inspect named destinations; named links will be removed")
+        destinations = {}
     for page_number in range(doc.page_count) if pages is None else pages:
         page = doc[page_number]
         links = page.get_links()
+        annotation_rects = {}
+        for annot_xref, annot_type, _ in page.annot_xrefs():
+            if annot_type != pymupdf.PDF_ANNOT_LINK:
+                continue
+            try:
+                kind, raw_rect = doc.xref_get_key(annot_xref, "Rect")
+                values = [float(value) for value in raw_rect.strip("[]").split()]
+                if kind != "array" or len(values) != 4 or not all(math.isfinite(value) for value in values):
+                    continue
+                rect = pymupdf.Rect(values) * page.transformation_matrix * page.rotation_matrix
+                key = tuple(round(value, 3) for value in rect)
+                annotation_rects.setdefault(key, []).append(annot_xref)
+            except (ValueError, RuntimeError):
+                continue
         retained = []
         for link in links:
             kind = link.get("kind")
-            if kind == pymupdf.LINK_URI:
+            xref = link.get("xref", 0)
+            try:
+                if not xref:
+                    matches = annotation_rects.get(tuple(round(value, 3) for value in link["from"]), [])
+                    if len(matches) != 1:
+                        raise ValueError("ambiguous link annotation")
+                    xref = matches[0]
+                action = doc.xref_get_key(xref, "A/S")
+                action_dest = doc.xref_get_key(xref, "A/D")
+                direct_dest = doc.xref_get_key(xref, "Dest")
+                chained = doc.xref_get_key(xref, "A/Next")[0] != "null"
+                additional = doc.xref_get_key(xref, "AA")[0] != "null"
+                named = (action == ("name", "/GoTo") and action_dest[0] in {"name", "string"} and direct_dest[0] == "null") or (action[0] == "null" and direct_dest[0] in {"name", "string"})
+                if chained or additional:
+                    continue
+                if named:
+                    raw = action_dest if action[0] != "null" else direct_dest
+                    name = raw[1].removeprefix("/") if raw[0] == "name" else raw[1]
+                    target = destinations.get(name)
+                    if target is not None:
+                        retained.append({"kind": pymupdf.LINK_GOTO, "from": link["from"], **target})
+                    else:
+                        logger.warning("Unresolved or ambiguous internal named destination on page %d; link removed", page_number + 1)
+                    continue
+            except Exception:
+                logger.warning("Could not verify link action on page %d; link removed", page_number + 1)
+                continue
+            if kind == pymupdf.LINK_URI and action == ("name", "/URI") and direct_dest[0] == "null":
                 uri = link.get("uri", "")
                 try:
                     parsed = urlsplit(uri)
@@ -565,7 +695,7 @@ def retain_safe_links(doc: Document, pages=None) -> None:
                     safe = False
                 if safe:
                     retained.append({"kind": kind, "from": link["from"], "uri": uri})
-            elif kind == pymupdf.LINK_GOTO and 0 <= link.get("page", -1) < doc.page_count:
+            elif kind == pymupdf.LINK_GOTO and ((action == ("name", "/GoTo") and action_dest[0] == "array" and direct_dest[0] == "null") or (action[0] == "null" and direct_dest[0] == "array")) and 0 <= link.get("page", -1) < doc.page_count:
                 retained.append({
                     "kind": kind,
                     "from": link["from"],
@@ -1031,6 +1161,17 @@ def _reset_boundary_report(config):
     return path
 
 
+def _split_part_watermark_mode(original_mode, has_retained_parts):
+    return WatermarkOutputMode.NoWatermark if has_retained_parts else original_mode
+
+
+def _copy_split_config(translation_config, part_index):
+    part_config = copy.copy(translation_config)
+    part_config.reference_review_records = {}
+    part_config._capture_part_index = part_index
+    return part_config
+
+
 def do_translate(
     pm: ProgressMonitor, translation_config: TranslationConfig
 ) -> TranslateResult:
@@ -1079,6 +1220,7 @@ def _do_translate_with_cleanup(
     preserve_boundary_evidence = False
     try:
         translation_config.progress_monitor = pm
+        translation_config.reference_review_records = {}
         original_pdf_path = translation_config.input_file
         if (
             getattr(translation_config, "experimental_cross_page_context", False)
@@ -1140,8 +1282,7 @@ def _do_translate_with_cleanup(
                         for i, split_point in enumerate(split_points):
                             try:
                                 # Create a copy of config for this part
-                                part_config = copy.copy(translation_config)
-                                part_config._capture_part_index = i
+                                part_config = _copy_split_config(translation_config, i)
                                 part_config.skip_clean = True
                                 should_translate_pages = []
                                 for page in range(
@@ -1161,7 +1302,6 @@ def _do_translate_with_cleanup(
                                     translation_config.only_include_translated_page
                                     and not should_translate_pages
                                 ):
-                                    results[i] = None
                                     continue
 
                                 # Only first part should do scanned detection if enabled
@@ -1205,11 +1345,9 @@ def _do_translate_with_cleanup(
                                     == split_point.end_page - split_point.start_page + 1
                                 )
 
-                                # Only first part should have watermark
-                                if i > 0:
-                                    part_config.watermark_output_mode = (
-                                        WatermarkOutputMode.NoWatermark
-                                    )
+                                part_config.watermark_output_mode = _split_part_watermark_mode(
+                                    original_watermark_mode, bool(results)
+                                )
 
                                 # Create progress monitor for this part
                                 part_monitor = pm.create_part_monitor(
@@ -1275,11 +1413,16 @@ def _do_translate_with_cleanup(
         result.original_pdf_path = translation_config.input_file
         result.peak_memory_usage = peak_memory_usage
 
+        from babeldoc.reference_review import capture_review_hashes
+        from babeldoc.reference_review import finalize_reviews
+
         boundary_report = None
         if cross_boundary_report_path is not None:
             if part_boundary_reports is None:
                 boundary_report = getattr(translation_config, "_boundary_report", None) or _load_part_boundary_report(translation_config)
+        review_hashes = capture_review_hashes(result)
         _postprocess_outputs(result, translation_config)
+        finalize_reviews(result, review_hashes)
         if cross_boundary_report_path is not None:
             _verify_outputs(result, config=translation_config)
             reports = ([part for _index, _offset, part in part_boundary_reports]
@@ -1288,8 +1431,10 @@ def _do_translate_with_cleanup(
                 try:
                     candidate = (_merge_candidate_parts(translation_config, results, part_boundary_reports)
                                  if part_boundary_reports is not None else _candidate_result(result, boundary_report))
+                    candidate_review_hashes = capture_review_hashes(candidate)
                     _postprocess_outputs(candidate, translation_config)
                     _verify_outputs(candidate, result)
+                    finalize_reviews(candidate, candidate_review_hashes)
                 except (OSError, concurrent.futures.CancelledError):
                     raise
                 except Exception as error:
@@ -1320,9 +1465,6 @@ def _do_translate_with_cleanup(
                 cross_boundary_report_path.write_text(json.dumps(boundary_report, ensure_ascii=False), encoding="utf-8")
             except OSError as error:
                 logger.warning("Could not write cross-boundary report: %s", error)
-        from babeldoc.reference_review import finalize_reviews
-
-        finalize_reviews(result)
         if cross_boundary_report_path is not None:
             pm.raise_if_cancelled()
             cross_boundary_output_completed = True
@@ -1856,17 +1998,75 @@ def _copy_both_mode_outputs(
     if translation_config.watermark_output_mode != WatermarkOutputMode.Both:
         return
 
-    for no_watermark_attr, output_attr in (
-        ("no_watermark_mono_pdf_path", "mono_pdf_path"),
-        ("no_watermark_dual_pdf_path", "dual_pdf_path"),
+    from babeldoc.reference_review import _decode_review
+    from babeldoc.reference_review import _pdf_digest
+    from babeldoc.reference_review import _publish_review
+    from babeldoc.reference_review import _read_review
+
+    plans = []
+    for no_watermark_attr, output_attr, kind in (
+        ("no_watermark_mono_pdf_path", "mono_pdf_path", "mono"),
+        ("no_watermark_dual_pdf_path", "dual_pdf_path", "dual"),
     ):
         no_watermark_path = getattr(result, no_watermark_attr)
-        if no_watermark_path and no_watermark_path.exists():
-            output_path = no_watermark_path.with_name(
-                no_watermark_path.name.replace(".no_watermark", "")
-            )
-            shutil.copyfile(no_watermark_path, output_path)
-            setattr(result, output_attr, output_path)
+        if not no_watermark_path:
+            continue
+        no_watermark_path = Path(no_watermark_path)
+        suffix = f".no_watermark.{translation_config.lang_out}.{kind}.pdf"
+        if not no_watermark_path.name.endswith(suffix):
+            raise ValueError(f"Unexpected no-watermark output name: {no_watermark_path}")
+        if no_watermark_path.is_symlink() or not no_watermark_path.is_file():
+            raise ValueError(f"No-watermark output is not a regular PDF file: {no_watermark_path}")
+        output_path = no_watermark_path.with_name(
+            no_watermark_path.name[:-len(suffix)] + f".{translation_config.lang_out}.{kind}.pdf"
+        )
+        output_review = output_path.with_suffix(output_path.suffix + ".reference-review.json")
+        if output_path.exists() or output_path.is_symlink() or output_review.exists() or output_review.is_symlink():
+            raise FileExistsError(f"Output PDF or reference report already exists: {output_path}")
+        plans.append((no_watermark_path, output_path, output_review, output_attr))
+
+    published = []
+    for no_watermark_path, output_path, output_review, output_attr in plans:
+        source_digest, source_identity = _pdf_digest(no_watermark_path)
+        temporary_dir = None
+        temporary = None
+        try:
+            temporary_dir = Path(tempfile.mkdtemp(dir=output_path.parent, prefix=output_path.name + ".writing."))
+            temporary = temporary_dir / "output.pdf"
+            with no_watermark_path.open("rb") as source, temporary.open("xb") as target:
+                shutil.copyfileobj(source, target)
+            if (_pdf_digest(no_watermark_path) != (source_digest, source_identity)
+                    or _pdf_digest(temporary)[0] != source_digest or temporary.stat().st_size == 0):
+                raise ValueError("No-watermark PDF changed during copying or was empty")
+            os.link(temporary, output_path)
+        except Exception:
+            if published:
+                logger.error("Both-mode copy failed after publishing outputs: %s", published)
+            raise
+        finally:
+            if temporary_dir is not None:
+                try:
+                    if temporary is not None and temporary.exists():
+                        temporary.unlink()
+                    temporary_dir.rmdir()
+                except OSError:
+                    logger.warning("Could not remove temporary PDF output directory %s", temporary_dir)
+        setattr(result, output_attr, output_path)
+        published.append(output_path)
+
+        source_review = no_watermark_path.with_suffix(no_watermark_path.suffix + ".reference-review.json")
+        if source_review.exists() or source_review.is_symlink():
+            try:
+                content, identity = _read_review(source_review)
+                report = _decode_review(content)
+                if (report.get("output_sha256") != source_digest
+                        or _pdf_digest(no_watermark_path) != (source_digest, source_identity)
+                        or _read_review(source_review) != (content, identity)
+                        or _pdf_digest(output_path)[0] != source_digest):
+                    raise ValueError("Source PDF or reference report changed during copying")
+                _publish_review(output_review, report)
+            except Exception:
+                logger.warning("Reference report could not be copied for an output; its status is unknown")
 
 
 def download_font_assets():
