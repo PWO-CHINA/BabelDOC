@@ -2,9 +2,14 @@ name: Checks
 
 on:
   push:
+    branches: ["main"]
   pull_request:
     branches: ["main"]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -47,6 +52,22 @@ jobs:
 
       - name: Build package
         run: uv build
+
+      - name: Ensure offline regression font asset
+        shell: bash
+        run: |
+          font="$HOME/.cache/babeldoc/fonts/GoNotoKurrent-Regular.ttf"
+          if [ -f "$font" ]; then
+            echo "Font asset already cached: $font"
+            exit 0
+          fi
+          uv run --no-sync python - <<'PY'
+          from babeldoc.assets.assets import get_font_and_metadata
+
+          path, _ = get_font_and_metadata("GoNotoKurrent-Regular.ttf")
+          print(f"Warmed font asset: {path}")
+          PY
+          test -f "$font"
 
       - name: Offline cross-page native regressions
         env:
