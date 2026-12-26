@@ -46,6 +46,7 @@ fn source(page: usize, paragraph: usize, text: &str) -> Source {
             text: text.into(),
             placeholders: vec![],
             original_tokens: vec![],
+            reference: None,
         },
         &[pattern; 3],
         &mut regex,
@@ -223,6 +224,7 @@ fn formula_can_reorder_inside_page_without_changing_identity() {
             })
             .collect(),
         original_tokens: vec![],
+        reference: None,
     };
     let first = Source::new(
         Location {
@@ -267,6 +269,7 @@ fn mathematical_formula_context_uses_ordinary_translation() {
             pattern: format!(r"\{{v{index}\}}"), source_chars: if index == 1 { "x".into() } else { "y".into() },
             hint_source: true,
         })).collect(), original_tokens: vec![],
+        reference: None,
     };
     let first = Source::new(Location { page: 0, paragraph: 0 }, &input,
         &[formula_pattern, never, never], &mut regex).unwrap().unwrap();
@@ -305,6 +308,7 @@ fn variable_exponent_sign_and_numeric_style_ownership_are_preserved() {
             id: 0, composition_index: 1, left: "<s>".into(), right: "</s>".into(),
             left_pattern: "<s>".into(), right_pattern: "</s>".into(), source_text: "3".into(),
         })], original_tokens: vec![],
+        reference: None,
     };
     let first = Source::new(Location { page: 0, paragraph: 0 }, &input,
         &[never, left, right], &mut regex).unwrap().unwrap();
@@ -349,6 +353,7 @@ fn nonempty_style_must_still_cover_translated_text() {
             source_text: "important".into(),
         })],
         original_tokens: vec![],
+        reference: None,
     };
     let first = Source::new(
         Location {

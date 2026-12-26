@@ -638,7 +638,7 @@ mod tests {
     fn plain(paragraph: usize, text: &str, range: Range<usize>) -> SelectedPart {
         SelectedPart { source: Source {
             location: Location { page: 0, paragraph }, text: text.into(),
-            input: TranslateInput { text: text.into(), placeholders: vec![], original_tokens: vec![] },
+            input: TranslateInput { text: text.into(), placeholders: vec![], original_tokens: vec![], reference: None },
             segments: vec![SourceSegment { range: 0..text.len(), kind: SourceKind::Plain }],
         }, range }
     }
@@ -663,7 +663,7 @@ mod tests {
             let input = TranslateInput { text: "<s>word</s>{v}".into(), placeholders: vec![
                 InputPlaceholder::Rich(RichInput { id: 0, composition_index: 0, left: "<s>".into(), right: "</s>".into(), left_pattern: String::new(), right_pattern: String::new(), source_text: "word".into() }),
                 InputPlaceholder::Formula(FormulaInput { id: 0, composition_index: 1, token: "{v}".into(), pattern: String::new(), source_chars: "x".into(), hint_source: false }),
-            ], original_tokens: vec![] };
+            ], original_tokens: vec![], reference: None };
             let token = format!("[[BABEL_F_0_{paragraph}_1]]");
             let text = format!("word{token}");
             let end = text.len();

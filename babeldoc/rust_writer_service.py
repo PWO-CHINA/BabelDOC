@@ -4,12 +4,15 @@ The document objects persist between calls. Branches and retry belong to Rust;
 PDF operations retain the existing writer's subprocess and fallback behavior.
 """
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 import pymupdf
 
 from babeldoc.format.pdf.document_il.backend.pdf_creater import PDFCreater
+
+logger = logging.getLogger(__name__)
 
 
 class WriterFileService:
@@ -24,6 +27,8 @@ class WriterFileService:
         self.documents = []
         self.translated = self.original = self.dual = None
         self.glossary_path = None
+        self.reference_selected_pages = None
+        self.reference_link_findings = []
 
     def _own(self, pdf):
         self.documents.append(pdf)
@@ -59,8 +64,16 @@ class WriterFileService:
         for xref, page_box_data in self.mediabox_data.items():
             for name, box in page_box_data.items():
                 self.translated.xref_set_key(xref, name, box)
+        records = list(getattr(self.config, "reference_review_records", {}).values())
+        if records:
+            from babeldoc.reference_review import realign_links
+
+            self.reference_link_findings = realign_links(self.translated, records)
+        else:
+            self.reference_link_findings = []
 
     def keep_translated(self, pages):
+        self.reference_selected_pages = sorted(pages)
         self.translated.delete_pages(
             list(set(range(len(self.translated))) - set(pages))
         )
@@ -89,6 +102,11 @@ class WriterFileService:
 
     def save_mono(self, path, garbage, clean):
         self._save(self.translated, path, garbage, clean, "mono")
+        from babeldoc.reference_review import write_review
+
+        report = write_review(path, self.config, self.reference_selected_pages, self.reference_link_findings)
+        if report["reference_count"]:
+            logger.warning("Reference metadata protection applied to %d entries; title translation and layout still require human review. Report: %s.reference-review.json", report["reference_count"], path)
 
     def save_dual(self, path, garbage, clean):
         self._save(self.dual, path, garbage, clean, "dual")

@@ -11,6 +11,7 @@ import threading
 import time
 from asyncio import CancelledError
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pymupdf
 from pymupdf import Document
@@ -547,12 +548,46 @@ def fix_null_page_content(doc: Document) -> list[int]:
     return invalid_page
 
 
+def retain_safe_links(doc: Document, pages=None) -> None:
+    for page_number in range(doc.page_count) if pages is None else pages:
+        page = doc[page_number]
+        links = page.get_links()
+        retained = []
+        for link in links:
+            kind = link.get("kind")
+            if kind == pymupdf.LINK_URI:
+                uri = link.get("uri", "")
+                try:
+                    parsed = urlsplit(uri)
+                    safe = parsed.scheme.lower() in {"http", "https", "mailto"}
+                    safe = safe and bool(parsed.netloc if parsed.scheme.lower() != "mailto" else parsed.path)
+                except ValueError:
+                    safe = False
+                if safe:
+                    retained.append({"kind": kind, "from": link["from"], "uri": uri})
+            elif kind == pymupdf.LINK_GOTO and 0 <= link.get("page", -1) < doc.page_count:
+                retained.append({
+                    "kind": kind,
+                    "from": link["from"],
+                    "page": link["page"],
+                    "to": link.get("to", pymupdf.Point(0, 0)),
+                    "zoom": link.get("zoom", 0),
+                })
+        doc.xref_set_key(page.xref, "Annots", "null")
+        page = doc.reload_page(page)
+        for link in retained:
+            page.insert_link(link)
+        if len(retained) != len(links):
+            logger.warning("Removed %d unsupported link actions on page %d", len(links) - len(retained), page_number + 1)
+
+
 def fix_null_xref(doc: Document) -> None:
     """Fix null xref in PDF file by replacing them with empty arrays.
 
     Args:
         doc: PyMuPDF Document object to fix
     """
+    retain_safe_links(doc)
     for i in range(1, doc.xref_length()):
         try:
             obj = doc.xref_object(i)
@@ -564,8 +599,6 @@ def fix_null_xref(doc: Document) -> None:
             elif obj and "/LZWDecode" in obj:
                 data = doc.xref_stream(i)
                 doc.update_stream(i, data)
-            elif obj and "/Annots" in obj:
-                doc.xref_set_key(i, "Annots", "null")
         except Exception:
             doc.update_object(i, "[]")
 
@@ -1158,17 +1191,9 @@ def _do_translate_with_cleanup(
                                 part_config.input_file = part_temp_input_path
 
                                 temp_doc = Document()
-                                for x in range(
+                                retain_safe_links(original_doc, range(
                                     split_point.start_page, split_point.end_page + 1
-                                ):
-                                    xref = original_doc[x].xref
-                                    if (
-                                        original_doc.xref_get_key(xref, "Annots")[0]
-                                        != "null"
-                                    ):
-                                        original_doc.xref_set_key(
-                                            xref, "Annots", "null"
-                                        )
+                                ))
                                 temp_doc.insert_pdf(
                                     original_doc,
                                     from_page=split_point.start_page,
@@ -1295,6 +1320,9 @@ def _do_translate_with_cleanup(
                 cross_boundary_report_path.write_text(json.dumps(boundary_report, ensure_ascii=False), encoding="utf-8")
             except OSError as error:
                 logger.warning("Could not write cross-boundary report: %s", error)
+        from babeldoc.reference_review import finalize_reviews
+
+        finalize_reviews(result)
         if cross_boundary_report_path is not None:
             pm.raise_if_cancelled()
             cross_boundary_output_completed = True

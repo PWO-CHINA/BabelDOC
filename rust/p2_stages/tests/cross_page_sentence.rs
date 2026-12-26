@@ -58,8 +58,8 @@ fn rich(id: i64, index: usize) -> InputPlaceholder {
 }
 fn fixture() -> (TranslateInput, TranslateInput) {
     let formula = InputPlaceholder::Formula(FormulaInput { id: 7, composition_index: 4, token: "{v7}".into(), pattern: r"\{v7\}".into(), source_chars: "x".into(), hint_source: false });
-    (TranslateInput { text: "{v7}<s1>Earlier sentence. This unfinished".to_owned() + "</s1>", placeholders: vec![formula.clone(), rich(1, 5)], original_tokens: vec![] },
-     TranslateInput { text: "<s2>continues here. Another sentence</s2>{v7}".into(), placeholders: vec![rich(2, 8), formula], original_tokens: vec![] })
+    (TranslateInput { text: "{v7}<s1>Earlier sentence. This unfinished".to_owned() + "</s1>", placeholders: vec![formula.clone(), rich(1, 5)], original_tokens: vec![], reference: None },
+     TranslateInput { text: "<s2>continues here. Another sentence</s2>{v7}".into(), placeholders: vec![rich(2, 8), formula], original_tokens: vec![], reference: None })
 }
 fn patterns(regex: &mut RegexService) -> [u64; 3] {
     [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<s\d+>", false).unwrap(), regex.compile(r"</s\d+>", false).unwrap()]

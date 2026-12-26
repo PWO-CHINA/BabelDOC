@@ -814,7 +814,7 @@ mod tests {
         }
     }
     fn input(text: &str) -> TranslateInput {
-        TranslateInput { text: text.into(), placeholders: vec![], original_tokens: vec![] }
+        TranslateInput { text: text.into(), placeholders: vec![], original_tokens: vec![], reference: None }
     }
     #[test]
     fn moves_complete_sentence_and_keeps_metadata() {

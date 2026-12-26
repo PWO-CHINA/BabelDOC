@@ -45,7 +45,7 @@ fn selects_only_unique_eligible_ordered_pair() {
     use babeldoc_p2_stages::translation::ordinary_translation::TranslateInput;
     let job = |page| ordinary_translation::Job {
         page, paragraph: 0, eligible: true, vertical: false, missing_font_style: None, text: "source text".into(),
-        input: Some(TranslateInput { text: "续句 text".into(), placeholders: vec![], original_tokens: vec![] }),
+        input: Some(TranslateInput { text: "续句 text".into(), placeholders: vec![], original_tokens: vec![], reference: None }),
         title: None, local_title: None,
     };
     let pair = ((0, 0), (1, 0));
@@ -79,7 +79,7 @@ fn prioritizes_pairs_across_batches_without_losing_inputs() {
     use babeldoc_p2_stages::translation::{llm_only::{BatchPlan, GroupKind, ParagraphId}, ordinary_translation::TranslateInput, token_count::count_tokens};
     let job = |page| ordinary_translation::Job {
         page, paragraph: 0, eligible: true, vertical: false, missing_font_style: None, text: format!("source {page}"),
-        input: Some(TranslateInput { text: "translation input".into(), placeholders: vec![], original_tokens: vec![] }),
+        input: Some(TranslateInput { text: "translation input".into(), placeholders: vec![], original_tokens: vec![], reference: None }),
         title: None, local_title: None,
     };
     let id = |page| ParagraphId { page, index: 0 };
@@ -111,7 +111,7 @@ fn plans_synthetic_pair_and_keeps_originals_for_fallback() {
     let rich = InputPlaceholder::Rich(RichInput { id: 2, composition_index: 0, left: "<s2>".into(), right: "</s2>".into(), left_pattern: "<s2>".into(), right_pattern: "</s2>".into(), source_text: String::new() });
     let job = |page, text: &str, placeholders| ordinary_translation::Job {
         page, paragraph: 0, eligible: true, vertical: false, missing_font_style: None, text: text.into(),
-        input: Some(TranslateInput { text: text.into(), placeholders, original_tokens: vec![] }),
+        input: Some(TranslateInput { text: text.into(), placeholders, original_tokens: vec![], reference: None }),
         title: None, local_title: None,
     };
     let jobs = vec![job(0, "Earlier sentence. An unfinished", vec![]), job(1, "<s2>sentence here. Another sentence</s2>", vec![rich])];

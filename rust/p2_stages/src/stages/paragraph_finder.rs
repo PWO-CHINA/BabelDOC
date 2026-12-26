@@ -327,6 +327,66 @@ fn reconcile_token_layouts(
         start = end;
     }
 }
+fn split_reference_paragraphs(
+    paragraphs: &[P],
+    page: &Page,
+    view: &mut View<'_>,
+    debug_ids: &mut dyn DebugIdSource,
+) -> Result<Vec<P>, StageError> {
+    let mut result = Vec::new();
+    for paragraph in paragraphs {
+        let characters = all_chars(paragraph, view)?;
+        let text = text_chars(&characters, view)?;
+        let ranges = crate::shared::bibliography::reference_ranges(&text);
+        if ranges.is_empty() {
+            result.push(paragraph.clone());
+            continue;
+        }
+        let mut offsets = Vec::with_capacity(characters.len() + 1);
+        let mut offset = 0;
+        for character in &characters {
+            offsets.push(offset);
+            offset += character.char_unicode(view)?.as_deref().unwrap_or("").len();
+        }
+        offsets.push(offset);
+        let indices = ranges.iter().map(|range| {
+            Some((offsets.binary_search(&range.start).ok()?, offsets.binary_search(&range.end).ok()?))
+        }).collect::<Option<Vec<_>>>();
+        let Some(indices) = indices else {
+            result.push(paragraph.clone());
+            continue;
+        };
+        let paragraph_box = box_read(&need(paragraph.r#box(view)?, "paragraph.box")?, view)?;
+        let left = need(paragraph_box.x, "paragraph.x")?;
+        let aligned = indices.iter().all(|(start, _)| {
+            visual(&characters[*start], view).is_ok_and(|bounds| {
+                bounds.x.is_some_and(|position| (position - left).abs() <= 4.0)
+            })
+        });
+        if !aligned {
+            result.push(paragraph.clone());
+            continue;
+        }
+        for (entry_index, (start, end)) in indices.into_iter().enumerate() {
+            let composition = line(&characters[start..end], view)?;
+            let entry = if entry_index == 0 {
+                paragraph.set_pdf_paragraph_composition(view, vec![composition])?;
+                paragraph.set_layout_label(view, Some("bibliography".into()))?;
+                paragraph.clone()
+            } else {
+                let mut entry = paragraph.copy_shallow(view)?;
+                entry.pdf_paragraph_composition = vec![composition];
+                entry.debug_id = Some(id(debug_ids)?);
+                let index = page.pdf_paragraph_len(view)?;
+                page.push_pdf_paragraph(view, entry.into_value())?;
+                page.pdf_paragraph_at(view, index)?.retain(view)?
+            };
+            update(&entry, view, true)?;
+            result.push(entry);
+        }
+    }
+    Ok(result)
+}
 fn split_lines(p: &P, v: &mut View<'_>) -> Result<bool, StageError> {
     let mut cs = vec![];
     let mut others = vec![];
@@ -1071,6 +1131,7 @@ fn process_page(
             }
         }
     }
+    paras = split_reference_paragraphs(&paras, page, v, inputs.debug_ids)?;
     let values = paras
         .iter()
         .map(|p| p.share(v))
