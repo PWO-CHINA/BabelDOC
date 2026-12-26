@@ -363,6 +363,12 @@ fn build_input_impl(
     boundary_failure: &mut Option<String>,
 ) -> PyResult<Option<stage::TranslateInput>> {
     let boundary = boundary_patterns.is_some();
+    if paragraph.layout_label(view).map_err(access)?.as_deref() == Some("bibliography_unverified") {
+        if boundary {
+            *boundary_failure = Some("unverified bibliography paragraph excluded from cross-boundary enhancement".into());
+        }
+        return Ok(None);
+    }
     let composition_len = paragraph
         .pdf_paragraph_composition_len(view)
         .map_err(access)?;
@@ -389,6 +395,33 @@ fn build_input_impl(
     }
     if !boundary && babeldoc_p2_stages::translation::paragraph_helpers::is_pure_numeric_text(&unicode) {
         return Ok(None);
+    }
+    if paragraph.layout_label(view).map_err(access)?.as_deref() == Some("bibliography") {
+        if boundary {
+            *boundary_failure = Some("bibliography paragraph excluded from cross-boundary enhancement".into());
+            return Ok(None);
+        }
+        let mut journals = Vec::new();
+        for composition in paragraph.pdf_paragraph_composition_iter(view).map_err(access)? {
+            let composition = composition.map_err(access)?;
+            if let Some(group) = composition.pdf_same_style_characters(view).map_err(access)? {
+                if let Some(style) = group.pdf_style(view).map_err(access)? {
+                    if style.font_id(view).map_err(access)?.as_ref().and_then(|font| font_styles.get(font)).is_some_and(|font| font.italic) {
+                        journals.push(raw_character_text(collect_children(group.pdf_character_iter(view).map_err(access)?)?, view)?);
+                    }
+                }
+            }
+        }
+        let Some(reference) = babeldoc_p2_stages::shared::bibliography::reference_parts(&unicode, &journals) else {
+            log::warn!("Reference title boundary could not be verified; original reference retained");
+            return Ok(None);
+        };
+        return Ok(Some(stage::TranslateInput {
+            text: reference.title.clone(),
+            placeholders: vec![],
+            original_tokens: vec![],
+            reference: Some(reference),
+        }));
     }
     let mut formula_only = composition_len != 0;
     for composition in paragraph
@@ -422,6 +455,7 @@ fn build_input_impl(
                 text: unicode,
                 placeholders: vec![],
                 original_tokens: originals,
+                reference: None,
             }));
         }
         if composition.pdf_formula(view).map_err(access)?.is_some()
@@ -787,10 +821,24 @@ pub(crate) fn apply_llm_output(
         .map_err(access)?
         .pdf_paragraph_at(&view, paragraph_index)
         .map_err(access)?;
+    if let Some(reference) = &input.reference {
+        regex_service.call_method1(
+            "reference_result",
+            (
+                page_index,
+                format!("paragraph-{paragraph_index}"),
+                text.clone(),
+                reference.render(&text).1,
+            ),
+        )?;
+        if !full_match {
+            return Ok((text, full_match, removed));
+        }
+    }
     // Python 0.6.4 compares the output string with the TranslateInput object;
     // that branch is unreachable and the paragraph is always rebuilt.
     paragraph
-        .set_unicode(&mut view, Some(text.clone()))
+        .set_unicode(&mut view, Some(input.render_output(&text)))
         .map_err(access)?;
     let mut compositions = Vec::new();
     for part in parsed {
@@ -935,6 +983,49 @@ fn add_page_font_styles(
 
 type FontStyles = HashMap<String, babeldoc_p2_stages::font_mapper::SourceFontStyle>;
 
+fn standard_italic_type1(name: Option<&str>, subtype: Option<&str>) -> bool {
+    subtype == Some("Type1") && matches!(name, Some(
+        "Times-Italic" | "Times-BoldItalic" | "Helvetica-Oblique" |
+        "Helvetica-BoldOblique" | "Courier-Oblique" | "Courier-BoldOblique"
+    ))
+}
+
+#[cfg(test)]
+mod reference_font_tests {
+    use super::standard_italic_type1;
+
+    #[test]
+    fn only_exact_standard_type1_italic_names_are_admitted() {
+        for name in ["Times-Italic", "Times-BoldItalic", "Helvetica-Oblique", "Helvetica-BoldOblique", "Courier-Oblique", "Courier-BoldOblique"] {
+            assert!(standard_italic_type1(Some(name), Some("Type1")));
+            assert!(!standard_italic_type1(Some(name), Some("TrueType")));
+        }
+        for name in ["Times-Roman", "Times-Italic-Forged", "ABCDEF+Times-Italic", "Synthetic-Italic", "times-italic"] {
+            assert!(!standard_italic_type1(Some(name), Some("Type1")));
+        }
+        assert!(!standard_italic_type1(None, Some("Type1")));
+        assert!(!standard_italic_type1(Some("Times-Italic"), None));
+    }
+}
+
+fn add_reference_font_styles(
+    styles: &mut FontStyles,
+    fonts: impl Iterator<Item = Result<ir::Cursor<babeldoc_ir_core::types::PdfFont>, babeldoc_ir_core::AccessError>>,
+    view: &TreeView<'_, impl Permission>,
+) -> PyResult<()> {
+    for font in fonts {
+        let font = font.map_err(access)?;
+        let Some(font_id) = font.font_id(view).map_err(access)? else { continue };
+        if let Some(style) = styles.get_mut(font_id) {
+            let italic = font.italic(view).map_err(access)?.as_ref().is_some_and(|value| {
+                matches!(value, babeldoc_il_types::RuntimeBool::Bool(true) | babeldoc_il_types::RuntimeBool::Int(1))
+            });
+            style.italic = italic || standard_italic_type1(font.name(view).map_err(access)?.as_deref(), font.font_subtype(view).map_err(access)?.as_deref());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Default)]
 struct PageFontMaps {
     fonts: FontStyles,
@@ -972,7 +1063,7 @@ mod page_local_font_tests {
     #[test]
     fn literal_tokens_are_rejected_and_clean_input_is_validated() {
         let mut regex = LiteralRegex(vec!["{v1}".into(), "{v1}".into(), "{v2}".into()]);
-        let mut input = stage::TranslateInput { text: "字{v1} {v1}".into(), placeholders: vec![], original_tokens: vec![] };
+        let mut input = stage::TranslateInput { text: "字{v1} {v1}".into(), placeholders: vec![], original_tokens: vec![], reference: None };
         assert!(!validate_local_input(&mut input, "字{v1}", &[0, 1, 2], &mut regex).unwrap());
         assert!(!validate_local_input(&mut input, "字{v1} {v1}", &[0, 1, 2], &mut regex).unwrap());
         input.text = "普通文字".into();
@@ -1456,6 +1547,9 @@ pub(crate) fn rebuild_cross_page_inputs(
             let paragraph = page
                 .pdf_paragraph_at(&view, *paragraph_index)
                 .map_err(access)?;
+            if matches!(paragraph.layout_label(&view).map_err(access)?.as_deref(), Some("bibliography" | "bibliography_unverified")) {
+                continue;
+            }
             needed_xobjects.insert(paragraph.xobj_id(&view).map_err(access)?);
         }
         let current = page_font_maps_for(&view, pair[0].0, &needed_xobjects)?;
@@ -1470,6 +1564,9 @@ pub(crate) fn rebuild_cross_page_inputs(
             let paragraph = page
                 .pdf_paragraph_at(&view, *paragraph_index)
                 .map_err(access)?;
+            if matches!(paragraph.layout_label(&view).map_err(access)?.as_deref(), Some("bibliography" | "bibliography_unverified")) {
+                continue;
+            }
             let is_vertical = paragraph.vertical(&view).map_err(access)?.unwrap_or(false);
             let Some(index) = job_indices.get(&(*page_index, *paragraph_index)) else {
                 continue;
@@ -2173,6 +2270,10 @@ pub(crate) fn collect(
                 } else {
                     let xobj_id = paragraph.xobj_id(&view).map_err(access)?;
                     let mut paragraph_font_styles = font_styles.clone();
+                    let is_bibliography = label.as_deref() == Some("bibliography");
+                    if is_bibliography {
+                        add_reference_font_styles(&mut paragraph_font_styles, page.pdf_font_iter(&view).map_err(access)?, &view)?;
+                    }
                     for xobj in page.pdf_xobject_iter(&view).map_err(access)? {
                         let xobj = xobj.map_err(access)?;
                         if xobj.xobj_id(&view).map_err(access)? == xobj_id {
@@ -2181,6 +2282,9 @@ pub(crate) fn collect(
                                 xobj.pdf_font_iter(&view).map_err(access)?,
                                 &view,
                             )?;
+                            if is_bibliography {
+                                add_reference_font_styles(&mut paragraph_font_styles, xobj.pdf_font_iter(&view).map_err(access)?, &view)?;
+                            }
                             break;
                         }
                     }
@@ -2212,6 +2316,30 @@ pub(crate) fn collect(
                     (input, fallback_input, deferred_fallback_font_style)
                 };
                 let eligible = input.is_some();
+                if matches!(label.as_deref(), Some("bibliography" | "bibliography_unverified")) {
+                    if let Some(bounds) = paragraph.r#box(&view).map_err(access)? {
+                        let coordinates = [bounds.x(&view).map_err(access)?, bounds.y(&view).map_err(access)?,
+                            bounds.x2(&view).map_err(access)?, bounds.y2(&view).map_err(access)?];
+                        if coordinates.iter().all(|value| value.is_some_and(f64::is_finite)) {
+                            let reference = input.as_ref().and_then(|input| input.reference.as_ref());
+                            let record_id = format!("paragraph-{paragraph_index}");
+                            let record = serde_json::json!({
+                                "page": page_index,
+                                "id": record_id,
+                                "source": text,
+                                "title": reference.map(|reference| reference.title.as_str()),
+                                "prefix": reference.map(|reference| reference.prefix.as_str()),
+                                "suffix": reference.map(|reference| reference.suffix.as_str()),
+                                "box": coordinates,
+                            });
+                            service.call_method1("reference_register", (record.to_string(),))?;
+                        } else {
+                            log::warn!("Reference review record could not be registered: invalid paragraph box");
+                        }
+                    } else {
+                        log::warn!("Reference review record could not be registered: paragraph has no box");
+                    }
+                }
                 let passes_llm_filters = debug_id.is_some()
                     && text.chars().count() >= min_text_length
                     && !cid
@@ -2807,9 +2935,25 @@ pub fn process(
                         .map_err(access)?
                         .pdf_paragraph_at(&view, job.paragraph)
                         .map_err(access)?;
-                    if text != input.text || paired_results.contains(&(job.page, job.paragraph)) {
+                    if let Some(reference) = &input.reference {
+                        Python::attach(|py| -> PyResult<()> {
+                            regex_service_for_parse.bind(py).call_method1(
+                                "reference_result",
+                                (
+                                    job.page,
+                                    format!("paragraph-{}", job.paragraph),
+                                    text.clone(),
+                                    reference.render(&text).1,
+                                ),
+                            )?;
+                            Ok(())
+                        })?;
+                    }
+                    if (text != input.text && (input.reference.is_none() || placeholder_full_match))
+                        || paired_results.contains(&(job.page, job.paragraph))
+                    {
                         paragraph
-                            .set_unicode(&mut view, Some(text.clone()))
+                            .set_unicode(&mut view, Some(input.render_output(&text)))
                             .map_err(access)?;
                         let mut new_compositions = Vec::new();
                         for part in parsed {

@@ -47,7 +47,7 @@ fn accepts_only_matching_proven_font_and_size() {
 #[test]
 fn derives_boundary_compositions_from_translation_placeholders() {
     let document = fixture();
-    let input = TranslateInput { text: "<style>a</style>".into(), placeholders: vec![rich(0)], original_tokens: vec![] };
+    let input = TranslateInput { text: "<style>a</style>".into(), placeholders: vec![rich(0)], original_tokens: vec![], reference: None };
     assert!(whole_sentence_boundary_styles_equivalent(&document, 0, 0, &input, 1, 0, &input));
     let mut wrong = input.clone();
     wrong.placeholders = vec![rich(99)];

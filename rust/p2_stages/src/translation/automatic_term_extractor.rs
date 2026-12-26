@@ -52,6 +52,11 @@ pub struct TermParagraphFacts {
     pub cid: bool,
     pub pure_numeric: bool,
     pub placeholder_only: bool,
+    pub bibliography: bool,
+}
+
+pub fn is_bibliography_layout(label: Option<&str>) -> bool {
+    matches!(label, Some("bibliography" | "bibliography_unverified"))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -174,7 +179,12 @@ pub fn plan_page_actions(
             actions.push(PageAction::Skipped);
             continue;
         };
-        if facts.debug_id.is_none() || facts.cid || facts.pure_numeric || facts.placeholder_only {
+        if facts.debug_id.is_none()
+            || facts.cid
+            || facts.pure_numeric
+            || facts.placeholder_only
+            || facts.bibliography
+        {
             actions.push(PageAction::Skipped);
             continue;
         }

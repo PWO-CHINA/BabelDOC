@@ -41,8 +41,8 @@ fn real_translator_placeholder_shapes_survive_validation_and_parsing() {
         };
         let formula = InputPlaceholder::Formula(FormulaInput { id: 1, composition_index: 4, token: formula_token.into(), pattern: formula_pattern.into(), source_chars: "x".into(), hint_source: false });
         let rich = InputPlaceholder::Rich(RichInput { id: 2, composition_index: 8, left: left.into(), right: right.into(), left_pattern: left_pattern.into(), right_pattern: right_pattern.into(), source_text: "styled".into() });
-        let input = TranslateInput { text: format!("Alpha {formula_token} {left}styled{right} omega"), placeholders: vec![formula, rich], original_tokens: vec![] };
-        let second = TranslateInput { text: "Beta text".into(), placeholders: vec![], original_tokens: vec![] };
+        let input = TranslateInput { text: format!("Alpha {formula_token} {left}styled{right} omega"), placeholders: vec![formula, rich], original_tokens: vec![], reference: None };
+        let second = TranslateInput { text: "Beta text".into(), placeholders: vec![], original_tokens: vec![], reference: None };
         let mut regex = RegexService::default();
         let patterns = [regex.compile(generic_formula, true).unwrap(), regex.compile(generic_left, true).unwrap(), regex.compile(generic_right, true).unwrap()];
         assert!(cross_page_protocol::validate_response(&mut regex, &input, &input.text, &patterns).unwrap());
@@ -70,8 +70,8 @@ fn shared_openai_closers_keep_both_rich_parts_in_order() {
         left_pattern: format!(r"<\s*style\s*id\s*=\s*'\s*{id}\s*'\s*>"),
         right_pattern: r"<\s*/\s*style\s*>".into(), source_text: "source".into(),
     });
-    let input = TranslateInput { text: "<style id='2'>one</style> and <style id='3'>two</style>".into(), placeholders: vec![make_rich(2), make_rich(3)], original_tokens: vec![] };
-    let second = TranslateInput { text: "Next".into(), placeholders: vec![], original_tokens: vec![] };
+    let input = TranslateInput { text: "<style id='2'>one</style> and <style id='3'>two</style>".into(), placeholders: vec![make_rich(2), make_rich(3)], original_tokens: vec![], reference: None };
+    let second = TranslateInput { text: "Next".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{\s*v\s*\d+\s*\}", true).unwrap(), regex.compile(r"<\s*style\s*id\s*=\s*'\s*\d+\s*'\s*>", true).unwrap(), regex.compile(r"<\s*/\s*style\s*>", true).unwrap()];
     let output = "<style id='2'>一</style> 和 <style id='3'>二</style>";
@@ -102,8 +102,9 @@ fn style_aliases_round_trip_and_reject_damaged_responses() {
         TranslateInput {
             text: "Before {v0} <style id='2'>one</style> and <style id='3'>two</style>".into(),
             placeholders: vec![formula, make_rich(2), make_rich(3)], original_tokens: vec![],
+            reference: None,
         },
-        TranslateInput { text: "Next <style id='4'>three</style> after".into(), placeholders: vec![make_rich(4)], original_tokens: vec![] },
+        TranslateInput { text: "Next <style id='4'>three</style> after".into(), placeholders: vec![make_rich(4)], original_tokens: vec![], reference: None },
     ];
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{\s*v\s*\d+\s*\}", true).unwrap(), regex.compile(r"<\s*style\s*id\s*=\s*'\s*\d+\s*'\s*>", true).unwrap(), regex.compile(r"<\s*/\s*style\s*>", true).unwrap()];
@@ -135,7 +136,7 @@ fn style_aliases_round_trip_and_reject_damaged_responses() {
 #[test]
 fn three_independent_items_reject_swapped_or_missing_following_text() {
     let (inputs, mut regex, patterns) = fixture();
-    let third = TranslateInput { text: "A later sentence remains on this page.".into(), placeholders: vec![], original_tokens: vec![] };
+    let third = TranslateInput { text: "A later sentence remains on this page.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let items = [inputs[0].clone(), inputs[1].clone(), third];
     let aliases = cross_page_context::StyleAliases::prepare(&items, "context", &patterns, &mut regex).unwrap().unwrap();
     let response = serde_json::json!([
@@ -161,7 +162,7 @@ fn three_independent_items_reject_swapped_or_missing_following_text() {
 #[test]
 fn style_aliases_require_compatible_formula_tokens() {
     let (inputs, mut regex, _) = fixture();
-    let inputs = [inputs[1].clone(), TranslateInput { text: "Other paragraph".into(), placeholders: vec![], original_tokens: vec![] }];
+    let inputs = [inputs[1].clone(), TranslateInput { text: "Other paragraph".into(), placeholders: vec![], original_tokens: vec![], reference: None }];
     let patterns = [regex.compile(r"<b\d+>", false).unwrap(), regex.compile(r"<s\d+>", false).unwrap(), regex.compile(r"</s\d+>", false).unwrap()];
     assert!(cross_page_context::StyleAliases::prepare(&inputs, "context", &patterns, &mut regex).unwrap().is_none());
 }
@@ -170,8 +171,8 @@ fn fixture() -> ([TranslateInput; 2], RegexService, [u64; 3]) {
     let formula = InputPlaceholder::Formula(FormulaInput { id: 7, composition_index: 4, token: "{v7}".into(), pattern: r"\{v7\}".into(), source_chars: "x".into(), hint_source: false });
     let rich = InputPlaceholder::Rich(RichInput { id: 2, composition_index: 8, left: "<s2>".into(), right: "</s2>".into(), left_pattern: "<s2>".into(), right_pattern: "</s2>".into(), source_text: "continuation".into() });
     let inputs = [
-        TranslateInput { text: "Earlier {v7} continues".into(), placeholders: vec![formula], original_tokens: vec![] },
-        TranslateInput { text: "<s2>across pages.</s2>".into(), placeholders: vec![rich], original_tokens: vec![] },
+        TranslateInput { text: "Earlier {v7} continues".into(), placeholders: vec![formula], original_tokens: vec![], reference: None },
+        TranslateInput { text: "<s2>across pages.</s2>".into(), placeholders: vec![rich], original_tokens: vec![], reference: None },
     ];
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<s\d+>", false).unwrap(), regex.compile(r"</s\d+>", false).unwrap()];
@@ -305,23 +306,23 @@ fn checklist_preserves_order_duplicates_and_rejects_invalid_or_long_input() {
     let (inputs, mut regex, patterns) = fixture();
     let checklist = cross_page_context::placeholder_checklist(&inputs, &patterns, &mut regex).unwrap().unwrap();
     assert!(checklist.contains(r#"[["{v7}"],["<s2>","</s2>"]]"#));
-    let empty = TranslateInput { text: "plain".into(), placeholders: vec![], original_tokens: vec![] };
+    let empty = TranslateInput { text: "plain".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     assert!(cross_page_context::placeholder_checklist(&[empty.clone(), empty.clone()], &patterns, &mut regex).unwrap().unwrap().contains("[[],[]]"));
-    let repeated = TranslateInput { text: "{v9} and {v9}".into(), placeholders: vec![], original_tokens: vec![("{v9}".into(), 2)] };
+    let repeated = TranslateInput { text: "{v9} and {v9}".into(), placeholders: vec![], original_tokens: vec![("{v9}".into(), 2)], reference: None };
     assert!(cross_page_context::placeholder_checklist(&[repeated, empty.clone()], &patterns, &mut regex).unwrap().unwrap().contains(r#"[["{v9}","{v9}"],[]]"#));
     let mut invalid = inputs.clone();
     invalid[0].text = "missing".into();
     assert!(cross_page_context::placeholder_checklist(&invalid, &patterns, &mut regex).unwrap().is_none());
     let long_token = format!("{{v{}}}", "1".repeat(8300));
-    let long = TranslateInput { text: long_token.clone(), placeholders: vec![], original_tokens: vec![(long_token, 1)] };
+    let long = TranslateInput { text: long_token.clone(), placeholders: vec![], original_tokens: vec![(long_token, 1)], reference: None };
     assert!(cross_page_context::placeholder_checklist(&[long, empty], &patterns, &mut regex).unwrap().is_none());
 }
 
 #[test]
 fn checklist_escapes_literals_and_rejects_overlapping_patterns() {
     let token = "<tag=\"x\\y\">";
-    let input = TranslateInput { text: token.into(), placeholders: vec![], original_tokens: vec![(token.into(), 1)] };
-    let empty = TranslateInput { text: "plain".into(), placeholders: vec![], original_tokens: vec![] };
+    let input = TranslateInput { text: token.into(), placeholders: vec![], original_tokens: vec![(token.into(), 1)], reference: None };
+    let empty = TranslateInput { text: "plain".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let mut regex = RegexService::default();
     let patterns = [regex.compile(&regex::escape(token), false).unwrap(), regex.compile("NEVER", false).unwrap(), regex.compile("OTHER", false).unwrap()];
     let checklist = cross_page_context::placeholder_checklist(&[input.clone(), empty.clone()], &patterns, &mut regex).unwrap().unwrap();

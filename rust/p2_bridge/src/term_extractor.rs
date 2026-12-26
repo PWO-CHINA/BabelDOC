@@ -154,10 +154,12 @@ fn paragraph_facts(
         .count();
     let cid = cid_count * 5 > characters.len() * 4;
     let pure_numeric = unicode.as_deref().is_some_and(is_pure_numeric_text);
+    let layout_label = paragraph.layout_label(view)?.clone();
     Ok(TermParagraphFacts {
         debug_id: debug_id.clone(),
         unicode: unicode.clone(),
-        layout_label: paragraph.layout_label(view)?.clone(),
+        bibliography: stage::is_bibliography_layout(layout_label.as_deref()),
+        layout_label,
         cid,
         pure_numeric,
         placeholder_only,

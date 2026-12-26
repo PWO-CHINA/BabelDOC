@@ -24,6 +24,18 @@ class RustTranslatorService:
         self._regex_keys: dict[tuple[str, int], int] = {}
         self._next_regex_id = 0
 
+    def reference_register(self, record_json):
+        import json
+
+        from babeldoc.reference_review import register
+
+        register(self.translation_config, json.loads(record_json))
+
+    def reference_result(self, page, identifier, candidate, accepted):
+        from babeldoc.reference_review import record_result
+
+        record_result(self.translation_config, page, identifier, candidate, accepted)
+
     def supports_llm(self) -> bool:
         """Match high_level.translator_supports_llm, including its broad catch."""
         if not hasattr(self.translator, "do_llm_translate"):

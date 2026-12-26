@@ -53,6 +53,26 @@ jobs:
       - name: Build package
         run: uv build
 
+      - name: Rust reference protection tests
+        shell: bash
+        run: |
+          cargo test --manifest-path rust/Cargo.toml -p babeldoc-p2-stages --features reference-test-hooks --no-fail-fast \
+            --test reference_abandon_cross_page \
+            --test reference_adversarial_layout \
+            --test reference_author_extra \
+            --test reference_author_safety \
+            --test reference_author_year \
+            --test reference_column_safety \
+            --test reference_cross_page_direct \
+            --test reference_cross_page_pipeline \
+            --test reference_cross_page_review \
+            --test reference_formats \
+            --test reference_integrity \
+            --test reference_layout_multiformat \
+            --test reference_link_label \
+            --test reference_unverified_planning \
+            --test reference_wide_column
+
       - name: Ensure offline regression font asset
         shell: bash
         run: |
@@ -68,6 +88,75 @@ jobs:
           print(f"Warmed font asset: {path}")
           PY
           test -f "$font"
+
+      - name: Offline reference protection Python tests (lightweight)
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          uv run --no-sync python - <<'PY'
+          import socket
+          import sys
+          import tempfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          import pytest
+
+          font = (Path("C:/Windows/Fonts/arial.ttf") if sys.platform == "win32"
+                  else Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+          if not font.is_file():
+              raise SystemExit("Required test font is unavailable")
+
+          def deny_network(*args, **kwargs):
+              raise RuntimeError("Network access is disabled during offline tests")
+
+          socket.socket.connect = deny_network
+          socket.socket.connect_ex = deny_network
+          socket.socket.sendto = deny_network
+          socket.create_connection = deny_network
+          socket.getaddrinfo = deny_network
+
+          tests = [
+              "test_reference_both_outputs.py",
+              "test_reference_cross_page_pipeline.py",
+              "test_reference_dual_mapping.py",
+              "test_reference_dual_report.py",
+              "test_reference_links.py",
+              "test_reference_merge_logic.py",
+              "test_reference_ordinary_filter_pipeline.py",
+              "test_reference_review.py",
+              "test_reference_split_merge.py",
+              "test_side_by_side_uri_safety.py",
+          ]
+          tests = [str(Path("tests") / name) for name in tests]
+          with tempfile.TemporaryDirectory() as directory:
+              report = Path(directory) / "reference-lightweight.xml"
+              result = pytest.main(["-q", f"--junitxml={report}", *tests])
+              if result:
+                  raise SystemExit(int(result))
+              cases = ET.parse(report).getroot().findall(".//testcase")
+              if not cases:
+                  raise SystemExit("Reference lightweight suite must run without skipped tests")
+              allowed_skip_classname = "tests.test_reference_review"
+              allowed_skip_name = "test_output_and_report_identity_ignore_windows_timestamp_rounding"
+              allowed_skipped = 0
+              for case in cases:
+                  if case.find("skipped") is None:
+                      continue
+                  if (sys.platform != "win32"
+                          and case.attrib.get("classname") == allowed_skip_classname
+                          and case.attrib.get("name") == allowed_skip_name):
+                      allowed_skipped += 1
+                      continue
+                  raise SystemExit(
+                      "Reference lightweight suite must run without skipped tests: "
+                      f"unexpected skip {case.attrib.get('classname')}::{case.attrib.get('name')}"
+                  )
+              print(f"Reference lightweight cases executed: {len(cases)} (allowed skips: {allowed_skipped})")
+          PY
 
       - name: Offline cross-page native regressions
         env:
@@ -154,3 +243,58 @@ jobs:
             echo "PDF smoke completed without producing an output PDF."
             exit 1
           }
+
+      - name: Offline reference cross-page PDF test (heavyweight)
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          uv run --no-sync python - <<'PY'
+          import ipaddress
+          import socket
+          import tempfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          import pytest
+
+          def blocked(*_args, **_kwargs):
+              raise OSError("Network access is forbidden in this offline test")
+
+          original_connect = socket.socket.connect
+          original_connect_ex = socket.socket.connect_ex
+          original_getaddrinfo = socket.getaddrinfo
+
+          def loopback(address):
+              try:
+                  return isinstance(address, tuple) and ipaddress.ip_address(address[0]).is_loopback
+              except ValueError:
+                  return False
+
+          def connect(sock, address):
+              return original_connect(sock, address) if loopback(address) else blocked()
+
+          def connect_ex(sock, address):
+              return original_connect_ex(sock, address) if loopback(address) else blocked()
+
+          def getaddrinfo(host, *args, **kwargs):
+              return original_getaddrinfo(host, *args, **kwargs) if loopback((host,)) else blocked()
+
+          socket.socket.connect = connect
+          socket.socket.connect_ex = connect_ex
+          socket.socket.sendto = blocked
+          socket.getaddrinfo = getaddrinfo
+
+          tests = [str(Path("tests/test_reference_cross_page_offline_pdf.py"))]
+          with tempfile.TemporaryDirectory() as directory:
+              report = Path(directory) / "reference-heavyweight.xml"
+              result = pytest.main(["-q", f"--junitxml={report}", *tests])
+              if result:
+                  raise SystemExit(int(result))
+              cases = ET.parse(report).getroot().findall(".//testcase")
+              if not cases or any(case.find("skipped") is not None for case in cases):
+                  raise SystemExit("Reference heavyweight suite must run without skipped tests")
+              print(f"Reference heavyweight cases executed: {len(cases)}")
+          PY

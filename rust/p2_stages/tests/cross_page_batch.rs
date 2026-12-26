@@ -18,8 +18,8 @@ impl PlaceholderRegex for RegexService {
 fn fixture() -> (cross_page_sentence::SentencePlan, RegexService, [u64; 3]) {
     let formula = InputPlaceholder::Formula(FormulaInput { id: 7, composition_index: 4, token: "{v7}".into(), pattern: r"\{v7\}".into(), source_chars: "x".into(), hint_source: false });
     let rich = InputPlaceholder::Rich(RichInput { id: 2, composition_index: 8, left: "<s2>".into(), right: "</s2>".into(), left_pattern: "<s2>".into(), right_pattern: "</s2>".into(), source_text: String::new() });
-    let left = TranslateInput { text: "Earlier text {v7}. An unfinished".into(), placeholders: vec![formula.clone()], original_tokens: vec![] };
-    let right = TranslateInput { text: "<s2>sentence here. Another sentence</s2>{v7}".into(), placeholders: vec![rich, formula], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier text {v7}. An unfinished".into(), placeholders: vec![formula.clone()], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "<s2>sentence here. Another sentence</s2>{v7}".into(), placeholders: vec![rich, formula], original_tokens: vec![], reference: None };
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<s\d+>", false).unwrap(), regex.compile(r"</s\d+>", false).unwrap()];
     let plan = cross_page_sentence::prepare(&left, &right, &[], &[], true, true, &patterns, &mut regex).unwrap().unwrap();

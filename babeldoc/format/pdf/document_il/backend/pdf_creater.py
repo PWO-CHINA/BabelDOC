@@ -1,6 +1,7 @@
 import io
 import itertools
 import logging
+import math
 import os
 import re
 import time
@@ -8,6 +9,7 @@ import unicodedata
 from concurrent.futures import CancelledError
 from multiprocessing import Process
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import freetype
 import pymupdf
@@ -16,6 +18,39 @@ from babeldoc.assets.embedding_assets_metadata import FONT_NAMES
 from babeldoc.format.pdf.translation_config import TranslationConfig
 
 logger = logging.getLogger(__name__)
+
+
+def _side_by_side_uri_links(source, destination, page_number, offset, enabled):
+    links = source.get_links()
+    copied = 0
+    for link in links:
+        try:
+            xref = link.get("xref", 0)
+            if not enabled or not xref or link.get("kind") != pymupdf.LINK_URI:
+                continue
+            doc = source.parent
+            if (doc.xref_get_key(xref, "A/S") != ("name", "/URI")
+                or doc.xref_get_key(xref, "Dest")[0] != "null"
+                or doc.xref_get_key(xref, "A/Next")[0] != "null"
+                or doc.xref_get_key(xref, "AA")[0] != "null"):
+                continue
+            uri = link.get("uri", "")
+            parsed = urlsplit(uri)
+            if parsed.scheme.lower() not in {"http", "https", "mailto"} or not (parsed.path if parsed.scheme.lower() == "mailto" else parsed.netloc):
+                continue
+            rect = pymupdf.Rect(link["from"])
+            if (not all(math.isfinite(value) for value in rect) or rect.is_empty
+                or not source.rect.contains(rect)):
+                continue
+            rect += (offset, 0, offset, 0)
+            destination.insert_link({"kind": pymupdf.LINK_URI, "from": rect, "uri": uri})
+            copied += 1
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            continue
+    if copied != len(links):
+        logger.warning("Side-by-side page %d: %d links could not be preserved and require review", page_number + 1, len(links) - copied)
+    return len(links) - copied
+
 
 SUBSET_FONT_STAGE_NAME = "Subset font"
 SAVE_PDF_STAGE_NAME = "Save PDF"
@@ -386,13 +421,24 @@ class PDFCreater:
         """
         # Create a new PDF for side-by-side pages
         dual = pymupdf.open()
+        self.side_by_side_link_findings = []
         page_count = min(original_pdf.page_count, translated_pdf.page_count)
 
         for page_id in range(page_count):
+            skipped_links = 0
             # Get pages from both PDFs
             orig_page = original_pdf[page_id]
             trans_page = translated_pdf[page_id]
             rotate_angle = orig_page.rotation
+            trans_rotation = trans_page.rotation
+            safe_geometry = (
+                orig_page.rotation == 0 and trans_page.rotation == 0
+                and orig_page.cropbox == orig_page.mediabox
+                and trans_page.cropbox == trans_page.mediabox
+                and orig_page.mediabox.x0 == orig_page.mediabox.y0 == 0
+                and trans_page.mediabox.x0 == trans_page.mediabox.y0 == 0
+                and orig_page.rect.height == trans_page.rect.height
+            )
             total_width = orig_page.rect.width + trans_page.rect.width
             max_height = max(orig_page.rect.height, trans_page.rect.height)
             left_width = (
@@ -401,34 +447,49 @@ class PDFCreater:
                 else trans_page.rect.width
             )
 
-            orig_page.set_rotation(0)
-            trans_page.set_rotation(0)
+            try:
+                orig_page.set_rotation(0)
+                trans_page.set_rotation(0)
 
-            # Create new page with combined width
-            dual_page = dual.new_page(width=total_width, height=max_height)
+                # Create new page with combined width
+                dual_page = dual.new_page(width=total_width, height=max_height)
 
-            # Define rectangles for left and right sides
-            rect_left = pymupdf.Rect(0, 0, left_width, max_height)
-            rect_right = pymupdf.Rect(left_width, 0, total_width, max_height)
+                # Define rectangles for left and right sides
+                rect_left = pymupdf.Rect(0, 0, left_width, max_height)
+                rect_right = pymupdf.Rect(left_width, 0, total_width, max_height)
 
-            # Show pages according to dual_translate_first setting
-            if translation_config.dual_translate_first:
-                # Show translated page on left and original on right
-                rect_left, rect_right = rect_right, rect_left
-            dual_page.show_pdf_page(
-                rect_left,
-                original_pdf,
-                page_id,
-                keep_proportion=True,
-                rotate=-rotate_angle,
-            )
-            dual_page.show_pdf_page(
-                rect_right,
-                translated_pdf,
-                page_id,
-                keep_proportion=True,
-                rotate=-rotate_angle,
-            )
+                # Show pages according to dual_translate_first setting
+                if translation_config.dual_translate_first:
+                    # Show translated page on left and original on right
+                    rect_left, rect_right = rect_right, rect_left
+                if orig_page.get_contents():
+                    dual_page.show_pdf_page(
+                        rect_left,
+                        original_pdf,
+                        page_id,
+                        keep_proportion=True,
+                        rotate=-rotate_angle,
+                    )
+                skipped_links += _side_by_side_uri_links(orig_page, dual_page, page_id, rect_left.x0, safe_geometry)
+                if trans_page.get_contents():
+                    dual_page.show_pdf_page(
+                        rect_right,
+                        translated_pdf,
+                        page_id,
+                        keep_proportion=True,
+                        rotate=-rotate_angle,
+                    )
+                skipped_links += _side_by_side_uri_links(trans_page, dual_page, page_id, rect_right.x0, safe_geometry)
+            except BaseException:
+                dual.close()
+                raise
+            finally:
+                try:
+                    orig_page.set_rotation(rotate_angle)
+                finally:
+                    trans_page.set_rotation(trans_rotation)
+            if skipped_links:
+                self.side_by_side_link_findings.append({"page": page_id + 1, "kind": "side_by_side_links_unmapped", "count": skipped_links})
         return dual
 
     def create_alternating_pages_dual_pdf(

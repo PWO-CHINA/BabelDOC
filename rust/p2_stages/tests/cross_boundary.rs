@@ -22,7 +22,7 @@ fn colliding_formula_and_style_tokens_keep_object_identity() {
     let input = TranslateInput { text: "<s>word</s>{v}".into(), placeholders: vec![
         InputPlaceholder::Rich(RichInput { id: 0, composition_index: 0, left: "<s>".into(), right: "</s>".into(), left_pattern: "<s>".into(), right_pattern: "</s>".into(), source_text: "word".into() }),
         InputPlaceholder::Formula(FormulaInput { id: 0, composition_index: 1, token: "{v}".into(), pattern: r"\{v\}".into(), source_chars: "x".into(), hint_source: false }),
-    ], original_tokens: vec![] };
+    ], original_tokens: vec![], reference: None };
     let parts = (0..2).map(|paragraph| {
         let source = Source::new(Location { page: 0, paragraph }, &input, &patterns, &mut regex).unwrap().unwrap();
         let end = source.text.len();
@@ -42,7 +42,7 @@ fn selects_and_reflows_three_objects_and_rejects_unsafe_responses() {
     let mut regex = RegexService::default();
     let pattern = regex.compile("never-matches", false).unwrap();
     let sources = ["Earlier. The value", "is +3.5%", "today. Later."].iter().enumerate().map(|(paragraph, text)| {
-        Source::new(Location { page: 0, paragraph }, &TranslateInput { text: (*text).into(), placeholders: vec![], original_tokens: vec![] }, &[pattern; 3], &mut regex).unwrap().unwrap()
+        Source::new(Location { page: 0, paragraph }, &TranslateInput { text: (*text).into(), placeholders: vec![], original_tokens: vec![], reference: None }, &[pattern; 3], &mut regex).unwrap().unwrap()
     }).collect::<Vec<_>>();
     let decision: Decision = serde_json::from_str(r#"{"status":"selected","ranges":[{"page":0,"paragraph":0,"text":"The value"},{"page":0,"paragraph":1,"text":"is +3.5%"},{"page":0,"paragraph":2,"text":"today."}],"joins":["space","space"]}"#).unwrap();
     let left = HashSet::from([sources[0].location, sources[1].location]);
@@ -69,7 +69,7 @@ fn plain_sources(values: &[(usize, usize, &str)]) -> Vec<Source> {
     let mut regex = RegexService::default();
     let pattern = regex.compile("never-matches", false).unwrap();
     values.iter().map(|&(page, paragraph, text)| Source::new(
-        Location { page, paragraph }, &TranslateInput { text: text.into(), placeholders: vec![], original_tokens: vec![] },
+        Location { page, paragraph }, &TranslateInput { text: text.into(), placeholders: vec![], original_tokens: vec![], reference: None },
         &[pattern; 3], &mut regex,
     ).unwrap().unwrap()).collect()
 }
@@ -81,7 +81,7 @@ fn formula_sources(left: &str, right: &str) -> Vec<Source> {
         let placeholders = if text.contains(token) { vec![InputPlaceholder::Formula(FormulaInput {
             id: page as i64, composition_index: 0, token: token.into(), pattern: pattern.into(), source_chars: "x.".into(), hint_source: false,
         })] } else { vec![] };
-        Source::new(Location { page, paragraph: 0 }, &TranslateInput { text: text.into(), placeholders, original_tokens: vec![] }, &patterns, &mut regex).unwrap().unwrap()
+        Source::new(Location { page, paragraph: 0 }, &TranslateInput { text: text.into(), placeholders, original_tokens: vec![], reference: None }, &patterns, &mut regex).unwrap().unwrap()
     }).collect()
 }
 
@@ -141,10 +141,12 @@ fn boundary_whitespace_keeps_its_style_and_formula_neighbors() {
     let left_input = TranslateInput {
         text: "<s1>Value  </s1>{v1} \t<s2>end  </s2> \u{a0} Start".into(),
         placeholders: vec![rich(1), formula(1, "{v1}", r"\{v1\}"), rich(2)], original_tokens: vec![],
+        reference: None,
     };
     let right_input = TranslateInput {
         text: "continues.\t <s3>  Later </s3> {v2}\t End".into(),
         placeholders: vec![rich(3), formula(2, "{v2}", r"\{v2\}")], original_tokens: vec![],
+        reference: None,
     };
     let sources = vec![
         Source::new(Location { page: 0, paragraph: 0 }, &left_input, &patterns, &mut regex).unwrap().unwrap(),
@@ -173,8 +175,8 @@ fn translated_content_can_move_past_boundary_styles_without_losing_inner_spaces(
         id, composition_index: id as usize, left: format!("<s{id}>"), right: format!("</s{id}>"),
         left_pattern: format!("<s{id}>"), right_pattern: format!("</s{id}>"), source_text: String::new(),
     });
-    let left = TranslateInput { text: "<s1>Earlier</s1> Start".into(), placeholders: vec![rich(1)], original_tokens: vec![] };
-    let right = TranslateInput { text: "continues. <s2>Later</s2>".into(), placeholders: vec![rich(2)], original_tokens: vec![] };
+    let left = TranslateInput { text: "<s1>Earlier</s1> Start".into(), placeholders: vec![rich(1)], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "continues. <s2>Later</s2>".into(), placeholders: vec![rich(2)], original_tokens: vec![], reference: None };
     let sources = vec![
         Source::new(Location { page: 0, paragraph: 0 }, &left, &patterns, &mut regex).unwrap().unwrap(),
         Source::new(Location { page: 1, paragraph: 0 }, &right, &patterns, &mut regex).unwrap().unwrap(),
@@ -190,8 +192,8 @@ fn translated_content_can_move_past_boundary_styles_without_losing_inner_spaces(
     assert_eq!(output.iter().map(|entry| entry.1.as_str()).collect::<String>(),
         "<s1>之前   </s1> 中 开始继续。 尾 <s2>  之后</s2>");
 
-    let left = TranslateInput { text: "<s1>Earlier</s1> tail Start".into(), placeholders: vec![rich(1)], original_tokens: vec![] };
-    let right = TranslateInput { text: "continues. before <s2>Later</s2>".into(), placeholders: vec![rich(2)], original_tokens: vec![] };
+    let left = TranslateInput { text: "<s1>Earlier</s1> tail Start".into(), placeholders: vec![rich(1)], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "continues. before <s2>Later</s2>".into(), placeholders: vec![rich(2)], original_tokens: vec![], reference: None };
     let sources = vec![
         Source::new(Location { page: 0, paragraph: 0 }, &left, &patterns, &mut regex).unwrap().unwrap(),
         Source::new(Location { page: 1, paragraph: 0 }, &right, &patterns, &mut regex).unwrap().unwrap(),
@@ -222,10 +224,12 @@ fn shared_styles_keep_boundary_spacing_next_to_formulas() {
     let left = TranslateInput {
         text: "<s1>Value  </s1>{v1}<s2> Previous  Start</s2>".into(),
         placeholders: vec![rich(1), formula(1, "{v1}", r"\{v1\}"), rich(2)], original_tokens: vec![],
+        reference: None,
     };
     let right = TranslateInput {
         text: "<s3>continues.   Next</s3>{v2}  End".into(),
         placeholders: vec![rich(3), formula(2, "{v2}", r"\{v2\}")], original_tokens: vec![],
+        reference: None,
     };
     let sources = vec![
         Source::new(Location { page: 0, paragraph: 0 }, &left, &patterns, &mut regex).unwrap().unwrap(),
@@ -269,7 +273,7 @@ fn chinese_translation_keeps_formula_marker_and_numeric_values() {
     let patterns = [regex.compile(r"\{v\}", false).unwrap(), regex.compile("never-matches", false).unwrap(), regex.compile("never-matches", false).unwrap()];
     let input = TranslateInput { text: "Earlier. A state-of-the-art {v}".into(), placeholders: vec![InputPlaceholder::Formula(FormulaInput {
         id: 0, composition_index: 0, token: "{v}".into(), pattern: r"\{v\}".into(), source_chars: "x²".into(), hint_source: false,
-    })], original_tokens: vec![] };
+    })], original_tokens: vec![], reference: None };
     let left = Source::new(Location { page: 0, paragraph: 0 }, &input, &patterns, &mut regex).unwrap().unwrap();
     let right = plain_sources(&[(1, 0, "system has 3.5% growth. Later.")]).remove(0);
     let start = left.text.find("A state").unwrap();
@@ -370,9 +374,9 @@ fn embedded_formula_and_distinct_styles_survive_colliding_ids() {
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<s\d+>", false).unwrap(), regex.compile(r"</s\d+>", false).unwrap()];
     let rich = |id| InputPlaceholder::Rich(RichInput { id, composition_index: id as usize, left: format!("<s{id}>"), right: format!("</s{id}>"), left_pattern: format!("<s{id}>"), right_pattern: format!("</s{id}>"), source_text: String::new() });
     let formula = InputPlaceholder::Formula(FormulaInput { id: 1, composition_index: 1, token: "{v1}".into(), pattern: r"\{v1\}".into(), source_chars: "x²".into(), hint_source: false });
-    let input = TranslateInput { text: "<s1>Earlier. First</s1>{v1}<s2>last</s2>".into(), placeholders: vec![rich(1), formula, rich(2)], original_tokens: vec![] };
+    let input = TranslateInput { text: "<s1>Earlier. First</s1>{v1}<s2>last</s2>".into(), placeholders: vec![rich(1), formula, rich(2)], original_tokens: vec![], reference: None };
     let left = Source::new(Location { page: 0, paragraph: 0 }, &input, &patterns, &mut regex).unwrap().unwrap();
-    let right_input = TranslateInput { text: "<s1>continues. Later.</s1>".into(), placeholders: vec![rich(1)], original_tokens: vec![] };
+    let right_input = TranslateInput { text: "<s1>continues. Later.</s1>".into(), placeholders: vec![rich(1)], original_tokens: vec![], reference: None };
     let right = Source::new(Location { page: 1, paragraph: 0 }, &right_input, &patterns, &mut regex).unwrap().unwrap();
     assert_eq!(left.formulas()[0].1, "x²");
     let start = left.text.find("First").unwrap();
@@ -494,7 +498,7 @@ fn formula_only_object_can_be_reflowed() {
     let patterns = [regex.compile(r"\{v\}", false).unwrap(), regex.compile("never-matches", false).unwrap(), regex.compile("never-matches", false).unwrap()];
     let formula = TranslateInput { text: "{v}".into(), placeholders: vec![InputPlaceholder::Formula(FormulaInput {
         id: 0, composition_index: 0, token: "{v}".into(), pattern: r"\{v\}".into(), source_chars: "x".into(), hint_source: false,
-    })], original_tokens: vec![] };
+    })], original_tokens: vec![], reference: None };
     let left = Source::new(Location { page: 0, paragraph: 0 }, &formula, &patterns, &mut regex).unwrap().unwrap();
     let right = plain_sources(&[(1, 0, "continues")]).remove(0);
     let left_end = left.text.len();
@@ -528,7 +532,7 @@ fn reflow_reserves_formula_only_middle_object() {
     let patterns = [regex.compile(r"\{v\}", false).unwrap(), regex.compile("never-matches", false).unwrap(), regex.compile("never-matches", false).unwrap()];
     let input = TranslateInput { text: "{v}".into(), placeholders: vec![InputPlaceholder::Formula(FormulaInput {
         id: 0, composition_index: 0, token: "{v}".into(), pattern: r"\{v\}".into(), source_chars: "x".into(), hint_source: false,
-    })], original_tokens: vec![] };
+    })], original_tokens: vec![], reference: None };
     let formula = Source::new(Location { page: 1, paragraph: 0 }, &input, &patterns, &mut regex).unwrap().unwrap();
     let mut sources = plain_sources(&[(0, 0, "Supercalifragilisticexpialidocious"), (2, 0, "end")]);
     sources.insert(1, formula);
@@ -554,6 +558,7 @@ fn large_mixed_objects_preserve_output_and_reject_corruption() {
             id: index as _, composition_index: index, token: format!("{{v{index}}}"), pattern: format!(r"\{{v{index}\}}"), source_chars: "x²".into(), hint_source: false,
         })).collect(),
         original_tokens: vec![],
+        reference: None,
     };
     let parts = (0..48).map(|paragraph| {
         let source = Source::new(Location { page: paragraph / 24, paragraph }, &input, &patterns, &mut regex).unwrap().unwrap();
@@ -607,6 +612,7 @@ fn synthetic_reflow_scaling() {
             id: index as _, composition_index: index, token: format!("{{v{index}}}"), pattern: format!(r"\{{v{index}\}}"), source_chars: "x".into(), hint_source: false,
         })).collect(),
         original_tokens: vec![],
+        reference: None,
     };
     let parts = (0..objects).map(|paragraph| {
         let source = Source::new(Location { page: 0, paragraph }, &input, &patterns, &mut regex).unwrap().unwrap();

@@ -82,6 +82,13 @@ pub struct TranslateInput {
     pub text: String,
     pub placeholders: Vec<InputPlaceholder>,
     pub original_tokens: Vec<(String, usize)>,
+    pub reference: Option<crate::shared::bibliography::ReferenceParts>,
+}
+
+impl TranslateInput {
+    pub fn render_output(&self, output: &str) -> String {
+        self.reference.as_ref().map_or_else(|| output.to_owned(), |reference| reference.render(output).0)
+    }
 }
 
 /// Implement Python's anchored, case-insensitive collision test for a proposed
@@ -164,6 +171,7 @@ pub fn prepare_translated_text(
         text: parts.concat(),
         placeholders,
         original_tokens,
+        reference: None,
     }
 }
 
@@ -309,6 +317,10 @@ pub fn parse_output<R: PlaceholderRegex>(
     hallucination_patterns: &[u64],
     removed: &mut Vec<(String, usize)>,
 ) -> Result<(Vec<ParsedPart>, bool), R::Error> {
+    if let Some(reference) = &input.reference {
+        let (text, accepted) = reference.render(output);
+        return Ok((vec![ParsedPart::Text(text)], accepted));
+    }
     if input.placeholders.is_empty() {
         return Ok((vec![ParsedPart::Text(output.to_owned())], true));
     }

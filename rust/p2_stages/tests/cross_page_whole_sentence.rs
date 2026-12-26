@@ -38,10 +38,12 @@ fn fixture() -> (TranslateInput, TranslateInput, RegexService, [u64; 3]) {
     let left = TranslateInput {
         text: "<style id='1'>Earlier work was described. After analysis, 7 of the recovered</style>".into(),
         placeholders: vec![rich(1)], original_tokens: vec![],
+        reference: None,
     };
     let right = TranslateInput {
         text: "<style id='2'>11 samples were checked (Fig. 6e and Supplementary Fig. 60).</style><style id='3'> Additional observations</style><style id='4'> follow.</style>".into(),
         placeholders: vec![rich(2), rich(3), rich(4)], original_tokens: vec![],
+        reference: None,
     };
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
@@ -186,8 +188,8 @@ fn reflow_refuses_unsplittable_first_style_and_invented_formula() {
 fn plain_paragraphs_translate_the_complete_sentence_before_reflow() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Previous research improved patient outcomes. Integration of data from genomics,".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "transcriptomics and proteomics would improve clinical benefit for patients.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Previous research improved patient outcomes. Integration of data from genomics,".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "transcriptomics and proteomics would improve clinical benefit for patients.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
     assert_eq!(plan.inputs.left.text, "Previous research improved patient outcomes. ");
     assert_eq!(plan.inputs.right.text, "Integration of data from genomics, transcriptomics and proteomics would improve clinical benefit for patients.");
@@ -206,8 +208,8 @@ fn plain_paragraphs_translate_the_complete_sentence_before_reflow() {
 fn reflow_split_ignores_sentences_after_the_first() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier work was described. The treatment (see Fig. 2) improved outcomes across".into(), placeholders: vec![], original_tokens: vec![] };
-    let mut right = TranslateInput { text: "<style id='2'>multiple independent groups. Further results follow.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier work was described. The treatment (see Fig. 2) improved outcomes across".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let mut right = TranslateInput { text: "<style id='2'>multiple independent groups. Further results follow.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![], reference: None };
     separate_following(&mut right, " Further");
     let sentence = "The treatment (see Fig. 2) improved outcomes across multiple independent groups.";
     let plan = cross_page_protocol::plan_plain_to_styled_sentence(&left, &right, &[], sentence, &patterns, &mut regex).unwrap().unwrap();
@@ -275,8 +277,8 @@ fn reflow_rejects_translated_boundary_before_later_styles() {
 fn reflow_preserves_numeric_tokens_within_the_translated_sentence() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier findings were clear. After analysis, 7 of the recovered".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "11 samples were checked successfully.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier findings were clear. After analysis, 7 of the recovered".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "11 samples were checked successfully.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
     let valid = "检查后，7份来自回收的11份样本，通过了检查。";
     let (first, second) = cross_page_protocol::reflow_whole_sentence_response(
@@ -296,8 +298,8 @@ fn reflow_preserves_numeric_tokens_within_the_translated_sentence() {
 fn reflow_preserves_unicode_numbers_on_their_original_page() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier findings were clear. After analysis, ７ of the recovered".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "samples were checked successfully.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier findings were clear. After analysis, ７ of the recovered".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "samples were checked successfully.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
     let (first, second) = cross_page_protocol::reflow_whole_sentence_response(
         &plan, "先前结果明确。", "分析后７份回收样本通过了检查。", &left, &right, &patterns, &mut regex,
@@ -324,8 +326,9 @@ fn reflow_preserves_numeric_expressions_and_their_page_boundaries() {
         let left = TranslateInput {
             text: format!("Earlier findings were clear. The measured value reached {quantity} during"),
             placeholders: vec![], original_tokens: vec![],
+            reference: None,
         };
-        let right = TranslateInput { text: "11 independent experiments.".into(), placeholders: vec![], original_tokens: vec![] };
+        let right = TranslateInput { text: "11 independent experiments.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
         let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
         let valid = format!("测量值达到{quantity}，涉及11次独立实验。");
         let (first, second) = cross_page_protocol::reflow_whole_sentence_response(
@@ -344,8 +347,8 @@ fn reflow_preserves_numeric_expressions_and_their_page_boundaries() {
 fn reflow_rejects_numbers_added_to_a_non_numeric_sentence() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier findings were clear. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "several independent groups.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier findings were clear. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "several independent groups.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
     assert!(cross_page_protocol::reflow_whole_sentence_response(
         &plan, "先前结果明确。", "治疗改善了多个独立组的结果。", &left, &right, &patterns, &mut regex,
@@ -368,10 +371,12 @@ fn joins_plain_and_styled_boundaries_only_for_the_verified_sentence() {
     let left = TranslateInput {
         text: "Prior results showed improvements{v1}. Although it remains uncertain, treatment has potential for circadian".into(),
         placeholders: vec![formula(1)], original_tokens: vec![],
+        reference: None,
     };
     let mut right = TranslateInput {
         text: "<style id='2'>disorders and associated conditions. The next finding is supported</style>{v3}.".into(),
         placeholders: vec![rich(2), formula(3)], original_tokens: vec![],
+        reference: None,
     };
     separate_following(&mut right, " The next");
     let start = left.text.find("{v1}").unwrap();
@@ -419,8 +424,8 @@ fn reflow_declines_formulas_or_unknown_tokens_in_the_cross_page_sentence() {
 fn reflow_does_not_move_following_sentence_to_the_previous_page() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "following page. The next sentence belongs entirely to this page.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "following page. The next sentence belongs entirely to this page.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     assert!(cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().is_none());
 }
 
@@ -428,8 +433,8 @@ fn reflow_does_not_move_following_sentence_to_the_previous_page() {
 fn reflow_does_not_move_the_sentence_after_a_short_final_word() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "following page.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "following page.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
     let next_sentence = " Another sentence contains unrelated findings and must remain entirely on the following page.";
     for final_word in ["end", "use", "low", "ms"] {
@@ -445,8 +450,8 @@ fn reflow_does_not_move_the_sentence_after_a_short_final_word() {
 fn reflow_stops_at_quoted_multilingual_and_decimal_sentence_boundaries() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "following page.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "following page.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
     for (first_sentence, next_sentence) in [
         ("The first translated sentence ends here.\"", " Another sentence contains unrelated findings."),
@@ -475,8 +480,8 @@ fn reflow_stops_at_quoted_multilingual_and_decimal_sentence_boundaries() {
 fn reflow_preserves_the_following_sentence_in_a_styled_output() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![] };
-    let mut right = TranslateInput { text: "<style id='2'>multiple independent groups. Further results follow.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let mut right = TranslateInput { text: "<style id='2'>multiple independent groups. Further results follow.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![], reference: None };
     separate_following(&mut right, " Further");
     let sentence = "The treatment improved outcomes across multiple independent groups.";
     let plan = cross_page_protocol::plan_plain_to_styled_sentence(&left, &right, &[], sentence, &patterns, &mut regex).unwrap().unwrap();
@@ -496,8 +501,8 @@ fn reflow_preserves_the_following_sentence_in_a_styled_output() {
 fn reflow_declines_missing_boundary_in_a_complete_first_style() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![] };
-    let mut right = TranslateInput { text: "<style id='2'>multiple independent groups. Further results follow.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let mut right = TranslateInput { text: "<style id='2'>multiple independent groups. Further results follow.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![], reference: None };
     separate_following(&mut right, " Further");
     let sentence = "The treatment improved outcomes across multiple independent groups.";
     let plan = cross_page_protocol::plan_plain_to_styled_sentence(&left, &right, &[], sentence, &patterns, &mut regex).unwrap().unwrap();
@@ -511,8 +516,8 @@ fn reflow_declines_missing_boundary_in_a_complete_first_style() {
 fn reflow_rejects_an_early_later_sentence_in_the_same_style() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "<style id='2'>multiple independent groups. A later finding follows.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "<style id='2'>multiple independent groups. A later finding follows.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![], reference: None };
     let sentence = "The treatment improved outcomes across multiple independent groups.";
     assert!(cross_page_protocol::plan_plain_to_styled_sentence(&left, &right, &[], sentence, &patterns, &mut regex).unwrap().is_none());
 }
@@ -521,8 +526,8 @@ fn reflow_rejects_an_early_later_sentence_in_the_same_style() {
 fn reflow_handles_a_long_whitespace_run() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "following page.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "following page.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
     let translation = format!("alpha{}beta. Another sentence remains on its page.", " ".repeat(16_384));
     let result = cross_page_protocol::reflow_whole_sentence_response(
@@ -535,8 +540,8 @@ fn reflow_handles_a_long_whitespace_run() {
 fn partitioned_following_sentence_stays_on_the_right_page() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "<style id='2'>multiple independent groups. A later finding follows.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "<style id='2'>multiple independent groups. A later finding follows.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![], reference: None };
     let sentence = "The treatment improved outcomes across multiple independent groups.";
     assert!(cross_page_protocol::plan_partitioned_sentence(
         &left, &right, &[], "improved outcomes across multiple independent groups.", &patterns, &mut regex,
@@ -574,10 +579,12 @@ fn partitioned_sentence_after_formula_uses_the_verified_source_boundary() {
     let left = TranslateInput {
         text: "Previous findings were clear{v1}. The treatment improved outcomes across".into(),
         placeholders: vec![formula], original_tokens: vec![],
+        reference: None,
     };
     let right = TranslateInput {
         text: "<style id='2'>multiple independent groups. A later finding follows.</style>".into(),
         placeholders: vec![rich(2)], original_tokens: vec![],
+        reference: None,
     };
     let sentence = "The treatment improved outcomes across multiple independent groups.";
     let start = left.text.find("{v1}").unwrap();
@@ -615,6 +622,7 @@ fn partitioned_sentence_after_formula_uses_the_verified_source_boundary() {
     let overlap = TranslateInput {
         text: "Previous findings were clear. The treatment improved {v1} across".into(),
         placeholders: left.placeholders.clone(), original_tokens: vec![],
+        reference: None,
     };
     assert!(cross_page_protocol::plan_partitioned_sentence(
         &overlap, &right, &[], "The treatment improved x across multiple independent groups.", &patterns, &mut regex,
@@ -636,10 +644,12 @@ fn partitioned_sentence_after_numeric_formula_accepts_only_proven_boundary() {
         placeholders: vec![InputPlaceholder::Formula(FormulaInput {
             id: 1, composition_index: 1, token: "{v1}".into(), pattern: r"\{v1\}".into(), source_chars: "20".into(), hint_source: true,
         })], original_tokens: vec![],
+        reference: None,
     };
     let right = TranslateInput {
         text: "<style id='2'>multiple independent groups. A later finding follows.</style>".into(),
         placeholders: vec![rich(2)], original_tokens: vec![],
+        reference: None,
     };
     let sentence = "The treatment improved outcomes across multiple independent groups.";
     let start = left.text.find("{v1}").unwrap();
@@ -664,8 +674,8 @@ fn partitioned_sentence_after_numeric_formula_accepts_only_proven_boundary() {
 fn partitioned_reflow_rejects_a_sentence_crossing_style_boundaries() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "<style id='2'>multiple independent</style><style id='3'> groups. A later finding follows.</style>".into(), placeholders: vec![rich(2), rich(3)], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "<style id='2'>multiple independent</style><style id='3'> groups. A later finding follows.</style>".into(), placeholders: vec![rich(2), rich(3)], original_tokens: vec![], reference: None };
     let sentence = "The treatment improved outcomes across multiple independent groups.";
     assert!(cross_page_protocol::plan_partitioned_sentence(&left, &right, &[], sentence, &patterns, &mut regex).unwrap().is_none());
 }
@@ -674,8 +684,8 @@ fn partitioned_reflow_rejects_a_sentence_crossing_style_boundaries() {
 fn partitioned_reflow_rejects_incompatible_styled_page_boundary() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "<style id='1'>Earlier work was described. The treatment improved outcomes across</style>".into(), placeholders: vec![rich(1)], original_tokens: vec![] };
-    let right = TranslateInput { text: "<style id='2'>multiple independent groups. A later finding follows.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![] };
+    let left = TranslateInput { text: "<style id='1'>Earlier work was described. The treatment improved outcomes across</style>".into(), placeholders: vec![rich(1)], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "<style id='2'>multiple independent groups. A later finding follows.</style>".into(), placeholders: vec![rich(2)], original_tokens: vec![], reference: None };
     let sentence = "The treatment improved outcomes across multiple independent groups.";
     assert!(cross_page_protocol::plan_partitioned_sentence(&left, &right, &[], sentence, &patterns, &mut regex).unwrap().is_none());
 }
@@ -684,8 +694,8 @@ fn partitioned_reflow_rejects_incompatible_styled_page_boundary() {
 fn partitioned_reflow_joins_a_following_style_without_a_tag_space() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "<style id='2'>multiple independent groups.</style><style id='3'> A later finding follows.</style>".into(), placeholders: vec![rich(2), rich(3)], original_tokens: vec![] };
+    let left = TranslateInput { text: "Earlier work was described. The treatment improved outcomes across".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "<style id='2'>multiple independent groups.</style><style id='3'> A later finding follows.</style>".into(), placeholders: vec![rich(2), rich(3)], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_partitioned_sentence(
         &left, &right, &[], "The treatment improved outcomes across multiple independent groups.", &patterns, &mut regex,
     ).unwrap().unwrap();
@@ -701,8 +711,8 @@ fn partitioned_reflow_joins_a_following_style_without_a_tag_space() {
 fn reflow_declines_ambiguous_abbreviations_and_parenthesized_sentences() {
     let mut regex = RegexService::default();
     let patterns = [regex.compile(r"\{v\d+\}", false).unwrap(), regex.compile(r"<style id='\d+'>", false).unwrap(), regex.compile(r"</style>", false).unwrap()];
-    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![] };
-    let right = TranslateInput { text: "following page.".into(), placeholders: vec![], original_tokens: vec![] };
+    let left = TranslateInput { text: "Previous findings were clear. A continuation starts with several words from the previous".into(), placeholders: vec![], original_tokens: vec![], reference: None };
+    let right = TranslateInput { text: "following page.".into(), placeholders: vec![], original_tokens: vec![], reference: None };
     let plan = cross_page_protocol::plan_whole_sentence_reflow(&left, &right, &[], &patterns, &mut regex).unwrap().unwrap();
     for translated in [
         "Dr. Another sentence contains unrelated findings and must remain on the following page.",

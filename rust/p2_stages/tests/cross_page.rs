@@ -162,7 +162,7 @@ impl PlaceholderRegex for TestRegex {
 }
 
 fn input(text: &str) -> TranslateInput {
-    TranslateInput { text: text.into(), placeholders: vec![], original_tokens: vec![] }
+    TranslateInput { text: text.into(), placeholders: vec![], original_tokens: vec![], reference: None }
 }
 
 #[test]
