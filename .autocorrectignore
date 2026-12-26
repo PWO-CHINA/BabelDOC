@@ -10,3 +10,7 @@
 /rust/p2_stages/tests/baseline_glossary_scope.rs
 /rust/p2_stages/tests/cross_boundary_document.rs
 /rust/p2_stages/tests/cross_boundary.rs
+# Exact bibliography mixed-language punctuation, spacing and non-Latin author fixtures.
+/rust/p2_stages/tests/reference_author_safety.rs
+/rust/p2_stages/tests/reference_author_year.rs
+/rust/p2_stages/tests/reference_integrity.rs
