@@ -151,6 +151,7 @@ pub fn stage_total(pages: &[Vec<ParagraphFacts>]) -> usize {
 
 fn eligible(p: &ParagraphFacts, min_text_length: usize, body: bool) -> bool {
     p.debug_id.is_some()
+        && p.layout_label.as_deref() != Some("bibliography_unverified")
         && p.unicode
             .as_ref()
             .is_some_and(|s| s.chars().count() >= min_text_length)
@@ -256,6 +257,9 @@ fn plan_batches_with_cross_page(pages: &[Vec<ParagraphFacts>], min_text_length: 
         let mut tokens = 0usize;
         for (index, paragraph) in values.iter().enumerate() {
             let id = ParagraphId { page, index };
+            if paragraph.layout_label.as_deref() == Some("bibliography_unverified") {
+                continue;
+            }
             if translated.contains(&id) {
                 continue;
             }

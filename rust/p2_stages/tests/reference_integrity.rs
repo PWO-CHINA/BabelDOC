@@ -161,6 +161,24 @@ fn ambiguous_title_boundaries_are_not_guessed() {
 }
 
 #[test]
+fn embedded_editor_and_second_reference_are_not_sent_as_title() {
+    for source in [
+        "1. A. Author, A valid title. B. Editor (ed.). Journal 2 (2020).",
+        "1. A. Author, First title. 2. B. Author, Second title. Journal 2 (2020).",
+    ] {
+        assert!(babeldoc_p2_stages::shared::bibliography::reference_parts(source, &["Journal".into()]).is_none());
+    }
+    let source = "1. A. Author, Dr. Smith and the U.S. study. Journal 2 (2020).";
+    assert_eq!(babeldoc_p2_stages::shared::bibliography::reference_parts(source, &["Journal".into()]).unwrap().title, "Dr. Smith and the U.S. study.");
+}
+
+#[test]
+fn merged_author_year_references_do_not_expose_second_author() {
+    let source = "Smith, A. (2019). First title. Earlier Journal 1, 1-2. Jones, B. (2020). Second title. Journal 2, 3-4.";
+    assert!(babeldoc_p2_stages::shared::bibliography::reference_parts(source, &["Journal".into()]).is_none());
+}
+
+#[test]
 fn pdf_line_breaks_do_not_require_whitespace_before_number() {
     let source = "1. A. Author, First title (2020). doi:10.1234/first Medline2. B. Author, Second title (2021). doi:10.1234/second";
     let ranges = babeldoc_p2_stages::shared::bibliography::reference_ranges(source);
@@ -188,4 +206,35 @@ fn consortium_authors_are_not_sent_as_title() {
 fn supplementary_note_keeps_its_number() {
     let parts = babeldoc_p2_stages::shared::bibliography::reference_parts("20. See supplementary materials.", &[]).unwrap();
     assert_eq!(parts.render("请参见补充材料。").0, "20. 请参见补充材料。");
+}
+
+#[test]
+fn numbered_references_without_dois_are_split() {
+    let source = "32. Smith, A. A study of cells. Nature 12, 10–20 (2014). 33. Jones, B. Another title. Science 3, 40–50 (2017). 34. White, C. Third title. Cell 4, 50–60 (2020).";
+    let ranges = babeldoc_p2_stages::shared::bibliography::reference_ranges(source);
+    assert_eq!(ranges.iter().map(|range| range.number).collect::<Vec<_>>(), vec![32, 33, 34]);
+    assert_eq!(ranges.iter().map(|range| &source[range.start..range.end]).collect::<String>(), source);
+}
+
+#[test]
+fn bracket_references_can_start_with_digits_and_lowercase() {
+    let source = "[42] 10x Genomics announces a new product 2018. [43] A. Author, Nature 2019, 12, 50. [44] presented at a conference 2020.";
+    let ranges = babeldoc_p2_stages::shared::bibliography::reference_ranges(source);
+    assert_eq!(ranges.iter().map(|range| range.number).collect::<Vec<_>>(), vec![42, 43, 44]);
+}
+
+#[test]
+fn author_year_reference_exposes_only_the_title() {
+    let source = "Smith, A. B. and Jones, C. (1994). A study of cells. Development 120, 613-620.";
+    let parts = babeldoc_p2_stages::shared::bibliography::reference_parts(source, &["Development".into()]).unwrap();
+    assert_eq!(parts.prefix, "Smith, A. B. and Jones, C. (1994). ");
+    assert_eq!(parts.title, "A study of cells.");
+    assert_eq!(parts.render("细胞研究。").0, "Smith, A. B. and Jones, C. (1994). 细胞研究。 Development 120, 613-620.");
+}
+
+#[test]
+fn author_suffix_is_never_treated_as_a_title() {
+    let source = "1. A. Smith, Jr., A study of cells. Journal 2 (2020). doi:10.1234/example";
+    let parts = babeldoc_p2_stages::shared::bibliography::reference_parts(source, &["Journal".into()]);
+    assert!(parts.is_none() || parts.unwrap().prefix.contains("Jr."));
 }
