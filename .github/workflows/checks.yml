@@ -138,9 +138,24 @@ jobs:
               if result:
                   raise SystemExit(int(result))
               cases = ET.parse(report).getroot().findall(".//testcase")
-              if not cases or any(case.find("skipped") is not None for case in cases):
+              if not cases:
                   raise SystemExit("Reference lightweight suite must run without skipped tests")
-              print(f"Reference lightweight cases executed: {len(cases)}")
+              allowed_skip_classname = "tests.test_reference_review"
+              allowed_skip_name = "test_output_and_report_identity_ignore_windows_timestamp_rounding"
+              allowed_skipped = 0
+              for case in cases:
+                  if case.find("skipped") is None:
+                      continue
+                  if (sys.platform != "win32"
+                          and case.attrib.get("classname") == allowed_skip_classname
+                          and case.attrib.get("name") == allowed_skip_name):
+                      allowed_skipped += 1
+                      continue
+                  raise SystemExit(
+                      "Reference lightweight suite must run without skipped tests: "
+                      f"unexpected skip {case.attrib.get('classname')}::{case.attrib.get('name')}"
+                  )
+              print(f"Reference lightweight cases executed: {len(cases)} (allowed skips: {allowed_skipped})")
           PY
 
       - name: Offline cross-page native regressions
