@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pymupdf
 import pytest
-
-from babeldoc.reference_review import merge_reference_reviews, write_dual_review, write_review
+from babeldoc.reference_review import merge_reference_reviews
+from babeldoc.reference_review import write_dual_review
+from babeldoc.reference_review import write_review
 
 
 def pdf(path, count):

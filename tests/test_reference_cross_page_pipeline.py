@@ -3,8 +3,8 @@ import json
 from types import SimpleNamespace
 
 import pymupdf
-
-from babeldoc.reference_review import register, write_review
+from babeldoc.reference_review import register
+from babeldoc.reference_review import write_review
 
 
 def test_manually_registered_cross_page_fragments_are_bound_to_output(tmp_path):

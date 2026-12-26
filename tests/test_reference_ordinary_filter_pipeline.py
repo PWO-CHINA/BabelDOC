@@ -3,7 +3,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
 from babeldoc.format.pdf.document_il import il_version_1 as il
 from babeldoc.rust_run_context import PriorityServiceDispatcher
 from babeldoc.rust_translation_service import RustTranslatorService

@@ -2,11 +2,11 @@ import hashlib
 import json
 from types import SimpleNamespace
 
+import babeldoc.format.pdf.high_level as high_level
 import pymupdf
 import pytest
-
-import babeldoc.format.pdf.high_level as high_level
-from babeldoc.format.pdf.translation_config import TranslateResult, WatermarkOutputMode
+from babeldoc.format.pdf.translation_config import TranslateResult
+from babeldoc.format.pdf.translation_config import WatermarkOutputMode
 from babeldoc.reference_review import write_review
 
 

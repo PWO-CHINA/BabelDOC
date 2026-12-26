@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pymupdf
 import pytest
-
-from babeldoc.reference_review import capture_review_hashes, finalize_review, write_dual_review
+from babeldoc.reference_review import capture_review_hashes
+from babeldoc.reference_review import finalize_review
+from babeldoc.reference_review import write_dual_review
 
 
 @pytest.mark.parametrize("first,output_page", [(False, 2), (True, 1)])

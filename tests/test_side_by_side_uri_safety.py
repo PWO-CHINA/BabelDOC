@@ -2,7 +2,6 @@ from types import SimpleNamespace
 
 import pymupdf
 import pytest
-
 from babeldoc.format.pdf.document_il.backend.pdf_creater import PDFCreater
 
 
@@ -122,9 +121,9 @@ def test_failure_restores_source_rotations_and_aborts(monkeypatch, failure):
     creator = PDFCreater.__new__(PDFCreater)
     creator.original_pdf_path = "synthetic.pdf"
     if failure == "new_page":
-        monkeypatch.setattr(pymupdf.Document, "new_page", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("page creation failed")))
+        monkeypatch.setattr(pymupdf.Document, "new_page", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("page creation failed")))
     else:
-        monkeypatch.setattr(pymupdf.Page, "get_links", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("link read failed")))
+        monkeypatch.setattr(pymupdf.Page, "get_links", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("link read failed")))
     with pytest.raises(RuntimeError, match="failed"):
         creator.create_side_by_side_dual_pdf(original, translated, "unused.pdf", SimpleNamespace(dual_translate_first=False, input_file="synthetic.pdf"))
     assert original[0].rotation == 90
@@ -163,7 +162,7 @@ def test_actual_page_rendering_failure_is_not_suppressed(monkeypatch):
     original, translated = source(), source()
     creator = PDFCreater.__new__(PDFCreater)
     creator.original_pdf_path = "synthetic.pdf"
-    monkeypatch.setattr(pymupdf.Page, "show_pdf_page", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("render failed")))
+    monkeypatch.setattr(pymupdf.Page, "show_pdf_page", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("render failed")))
     with pytest.raises(RuntimeError, match="render failed"):
         creator.create_side_by_side_dual_pdf(original, translated, "unused.pdf", SimpleNamespace(dual_translate_first=False, input_file="synthetic.pdf"))
     original.close()

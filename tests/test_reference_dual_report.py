@@ -1,8 +1,7 @@
 from types import SimpleNamespace
 
-import pytest
-
 import babeldoc.reference_review as reference_review
+import pytest
 from babeldoc.rust_writer_service import WriterFileService
 
 
@@ -48,7 +47,7 @@ def test_dual_save_calls_review_with_mode_and_selection(monkeypatch, tmp_path, m
 
     monkeypatch.setattr(service.creator, "create_alternating_pages_dual_pdf", alternate)
     monkeypatch.setattr(service.creator, "create_side_by_side_dual_pdf", side_by_side)
-    def save(pdf, path, config, **kwargs):
+    def save(pdf, path, _config, **kwargs):
         calls.append(("save", pdf, path, kwargs["tag"]))
         path.write_bytes(b"synthetic pdf")
     monkeypatch.setattr(service.creator, "save_pdf_with_timeout", save)
@@ -72,17 +71,17 @@ def test_dual_save_calls_review_with_mode_and_selection(monkeypatch, tmp_path, m
 
 def test_save_without_mode_fails_before_saving(monkeypatch, tmp_path):
     service = WriterFileService(SimpleNamespace(input_file="synthetic.pdf"), None, "synthetic.pdf")
-    monkeypatch.setattr(service.creator, "save_pdf_with_timeout", lambda *args, **kwargs: pytest.fail("save must not run"))
+    monkeypatch.setattr(service.creator, "save_pdf_with_timeout", lambda *_args, **_kwargs: pytest.fail("save must not run"))
     with pytest.raises(RuntimeError, match="output mode"):
         service.save_dual(tmp_path / "dual.pdf", 0, False)
 
 
 def test_failed_rebuild_clears_old_mode(monkeypatch, tmp_path):
     service = WriterFileService(SimpleNamespace(input_file="synthetic.pdf"), None, "synthetic.pdf")
-    monkeypatch.setattr(service.creator, "create_alternating_pages_dual_pdf", lambda *args: FakeDocument())
+    monkeypatch.setattr(service.creator, "create_alternating_pages_dual_pdf", lambda *_args: FakeDocument())
     service.make_alternating(False)
 
-    def fail(*args):
+    def fail(*_args):
         raise ValueError("synthetic failure")
 
     monkeypatch.setattr(service.creator, "create_side_by_side_dual_pdf", fail)
@@ -99,7 +98,7 @@ def test_side_by_side_findings_reach_report_without_sensitive_fields(monkeypatch
     service.translated = FakeDocument(count=2)
     service.reference_selected_pages = [3, 8]
     service.reference_link_findings = [{"kind": "unmapped_doi_link", "page": 2}]
-    def create(*args):
+    def create(*_args):
         service.creator.side_by_side_link_findings = [
             {"kind": "ignored", "page": 2, "count": 3, "uri": "https://secret.invalid/"},
         ]
@@ -107,7 +106,7 @@ def test_side_by_side_findings_reach_report_without_sensitive_fields(monkeypatch
     monkeypatch.setattr(service.creator, "create_side_by_side_dual_pdf", create)
     service.make_side_by_side(False, "unused.pdf")
     assert service.dual_link_findings == [{"kind": "side_by_side_links_unmapped", "page": 2, "count": 3}]
-    monkeypatch.setattr(service.creator, "save_pdf_with_timeout", lambda pdf, output, config, **kwargs: output.write_bytes(b"pdf"))
+    monkeypatch.setattr(service.creator, "save_pdf_with_timeout", lambda _pdf, output, _config, **_kwargs: output.write_bytes(b"pdf"))
     captured = []
     monkeypatch.setattr(reference_review, "write_dual_review", lambda *args: captured.append(args))
     service.save_dual(tmp_path / "dual.pdf", 0, False)
@@ -149,7 +148,7 @@ def test_failed_media_box_restore_does_not_realign_links(monkeypatch):
         raise ValueError("synthetic restore failure")
 
     service.translated = SimpleNamespace(xref_set_key=fail)
-    monkeypatch.setattr(reference_review, "realign_links", lambda *args: pytest.fail("must not realign after failed restore"))
+    monkeypatch.setattr(reference_review, "realign_links", lambda *_args: pytest.fail("must not realign after failed restore"))
     with pytest.raises(ValueError, match="synthetic restore failure"):
         service.restore_media_box()
 
@@ -182,7 +181,7 @@ def test_existing_pdf_rejects_save_before_pdf_changes(monkeypatch, tmp_path, mod
     path.write_bytes(b"old pdf")
     if has_report:
         report.write_text("old report", encoding="utf-8")
-    monkeypatch.setattr(service, "_save", lambda *args: pytest.fail("must not save over PDF"))
+    monkeypatch.setattr(service, "_save", lambda *_args: pytest.fail("must not save over PDF"))
     with pytest.raises(FileExistsError, match="Output PDF or reference report already exists"):
         getattr(service, f"save_{mode}")(path, 0, False)
     assert path.read_bytes() == b"old pdf"
@@ -197,8 +196,8 @@ def test_report_failure_preserves_successful_pdf(monkeypatch, tmp_path, caplog, 
     service = WriterFileService(SimpleNamespace(input_file="synthetic.pdf"), None, "synthetic.pdf")
     service.dual_review_mode, service.dual_review_first = "alternating", True
     path = tmp_path / "output.pdf"
-    monkeypatch.setattr(service.creator, "save_pdf_with_timeout", lambda pdf, output, config, **kwargs: output.write_bytes(b"new pdf"))
-    def fail(*args):
+    monkeypatch.setattr(service.creator, "save_pdf_with_timeout", lambda _pdf, output, _config, **_kwargs: output.write_bytes(b"new pdf"))
+    def fail(*_args):
         raise OSError("report unavailable")
     monkeypatch.setattr(reference_review, "write_review" if mode == "mono" else "write_dual_review", fail)
     getattr(service, f"save_{mode}")(path, 0, False)
@@ -213,14 +212,14 @@ def test_concurrent_pdf_creation_does_not_get_overwritten(monkeypatch, tmp_path,
     output = tmp_path / "output.pdf"
     temporary_paths = []
 
-    def save(pdf, temporary, config, **kwargs):
+    def save(_pdf, temporary, _config, **_kwargs):
         temporary_paths.append(temporary)
         temporary.write_bytes(b"new pdf")
         output.write_bytes(b"concurrent pdf")
 
     monkeypatch.setattr(service.creator, "save_pdf_with_timeout", save)
     monkeypatch.setattr(reference_review, "write_review" if mode == "mono" else "write_dual_review",
-                        lambda *args: pytest.fail("report must not run after publication failure"))
+                        lambda *_args: pytest.fail("report must not run after publication failure"))
     with pytest.raises(FileExistsError):
         getattr(service, f"save_{mode}")(output, 0, False)
     assert output.read_bytes() == b"concurrent pdf"
@@ -234,13 +233,13 @@ def test_empty_pdf_is_not_published(monkeypatch, tmp_path, mode):
     output = tmp_path / "output.pdf"
     temporary_paths = []
 
-    def save(pdf, temporary, config, **kwargs):
+    def save(_pdf, temporary, _config, **_kwargs):
         temporary_paths.append(temporary)
         temporary.write_bytes(b"")
 
     monkeypatch.setattr(service.creator, "save_pdf_with_timeout", save)
     monkeypatch.setattr(reference_review, "write_review" if mode == "mono" else "write_dual_review",
-                        lambda *args: pytest.fail("report must not run after empty save"))
+                        lambda *_args: pytest.fail("report must not run after empty save"))
     with pytest.raises(OSError, match="nonempty file"):
         getattr(service, f"save_{mode}")(output, 0, False)
     assert not output.exists()

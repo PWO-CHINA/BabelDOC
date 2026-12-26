@@ -1,10 +1,9 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
-import babeldoc.reference_review as reference_review
 import babeldoc.format.pdf.result_merger as merger_module
+import babeldoc.reference_review as reference_review
+import pytest
 from babeldoc.format.pdf.result_merger import ResultMerger
 from babeldoc.format.pdf.translation_config import WatermarkOutputMode
 
@@ -22,8 +21,8 @@ def merger_with_fakes(monkeypatch, tmp_path, events):
     config = SimpleNamespace(get_output_file_path=lambda name: tmp_path / name)
     merger = ResultMerger(config)
     monkeypatch.setattr(merger_module, "Document", FakeDocument)
-    monkeypatch.setattr(merger_module.PDFCreater, "subset_fonts_in_subprocess", lambda doc, config, tag: doc)
-    def save(doc, path, **kwargs):
+    monkeypatch.setattr(merger_module.PDFCreater, "subset_fonts_in_subprocess", lambda doc, _config, **_kwargs: doc)
+    def save(doc, path, **_kwargs):
         temporary = Path(path)
         events.append(("save", list(doc.parts), temporary))
         temporary.write_bytes(b"synthetic pdf")
@@ -49,11 +48,11 @@ def test_report_merge_follows_successful_save_with_exact_part_paths(monkeypatch,
 def test_absent_or_failed_report_never_prevents_pdf_result(monkeypatch, tmp_path, caplog):
     events = []
     merger = merger_with_fakes(monkeypatch, tmp_path, events)
-    monkeypatch.setattr(reference_review, "merge_reference_reviews", lambda *args: None, raising=False)
+    monkeypatch.setattr(reference_review, "merge_reference_reviews", lambda *_args: None, raising=False)
     assert merger._merge_pdfs(["part.pdf"], "combined.pdf", "merged_dual") == tmp_path / "combined.pdf"
     assert "No verified merged reference report" in caplog.text
 
-    def fail(*args):
+    def fail(*_args):
         raise ValueError("synthetic invalid report")
 
     monkeypatch.setattr(reference_review, "merge_reference_reviews", fail)
@@ -63,15 +62,15 @@ def test_absent_or_failed_report_never_prevents_pdf_result(monkeypatch, tmp_path
 
 def test_save_failure_never_calls_report(monkeypatch, tmp_path):
     merger = merger_with_fakes(monkeypatch, tmp_path, [])
-    monkeypatch.setattr(merger_module.PDFCreater, "save_pdf_with_timeout", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("save failed")))
-    monkeypatch.setattr(reference_review, "merge_reference_reviews", lambda *args: pytest.fail("report called after failed save"), raising=False)
+    monkeypatch.setattr(merger_module.PDFCreater, "save_pdf_with_timeout", lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("save failed")))
+    monkeypatch.setattr(reference_review, "merge_reference_reviews", lambda *_args: pytest.fail("report called after failed save"), raising=False)
     with pytest.raises(ValueError, match="save failed"):
         merger._merge_pdfs(["part.pdf"], "combined.pdf", "merged_dual")
 
 
 def test_empty_parts_do_not_write_report(monkeypatch, tmp_path):
     merger = merger_with_fakes(monkeypatch, tmp_path, [])
-    monkeypatch.setattr(reference_review, "merge_reference_reviews", lambda *args: pytest.fail("report called for empty merge"), raising=False)
+    monkeypatch.setattr(reference_review, "merge_reference_reviews", lambda *_args: pytest.fail("report called for empty merge"), raising=False)
     assert merger._merge_pdfs([], "combined.pdf", "merged_dual") is None
 
 
@@ -99,7 +98,7 @@ def test_concurrent_merged_pdf_creation_does_not_get_overwritten(monkeypatch, tm
     output = tmp_path / "combined.pdf"
     temporary_paths = []
 
-    def save(doc, path, **kwargs):
+    def save(_doc, path, **_kwargs):
         temporary = Path(path)
         temporary_paths.append(temporary)
         temporary.write_bytes(b"new pdf")
@@ -107,7 +106,7 @@ def test_concurrent_merged_pdf_creation_does_not_get_overwritten(monkeypatch, tm
 
     monkeypatch.setattr(merger_module.PDFCreater, "save_pdf_with_timeout", save)
     monkeypatch.setattr(reference_review, "merge_reference_reviews",
-                        lambda *args: pytest.fail("report must not run after publication failure"))
+                        lambda *_args: pytest.fail("report must not run after publication failure"))
     with pytest.raises(FileExistsError):
         merger._merge_pdfs(["part.pdf"], "combined.pdf", "merged_dual")
     assert output.read_bytes() == b"concurrent pdf"
@@ -119,26 +118,26 @@ def test_empty_merged_pdf_is_not_published(monkeypatch, tmp_path):
     output = tmp_path / "combined.pdf"
     temporary_paths = []
 
-    def save(doc, path, **kwargs):
+    def save(_doc, path, **_kwargs):
         temporary = Path(path)
         temporary_paths.append(temporary)
         temporary.write_bytes(b"")
 
     monkeypatch.setattr(merger_module.PDFCreater, "save_pdf_with_timeout", save)
     monkeypatch.setattr(reference_review, "merge_reference_reviews",
-                        lambda *args: pytest.fail("report must not run after empty save"))
+                        lambda *_args: pytest.fail("report must not run after empty save"))
     with pytest.raises(OSError, match="nonempty file"):
         merger._merge_pdfs(["part.pdf"], "combined.pdf", "merged_dual")
     assert not output.exists()
     assert len(temporary_paths) == 1 and not temporary_paths[0].parent.exists()
 
 
-def test_missing_part_output_is_not_reported_as_a_complete_merge(monkeypatch, tmp_path):
+def test_missing_part_output_is_not_reported_as_a_complete_merge(monkeypatch):
     config = SimpleNamespace(input_file="synthetic.pdf", debug=False, lang_out="zh", no_mono=False,
                              no_dual=True, save_auto_extracted_glossary=False)
     merger = ResultMerger(config)
     calls = []
-    monkeypatch.setattr(merger, "_merge_pdfs", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(merger, "_merge_pdfs", lambda *args, **_kwargs: calls.append(args))
     complete = SimpleNamespace(mono_pdf_path="part1.pdf", dual_pdf_path=None,
                                no_watermark_mono_pdf_path="part1.pdf", no_watermark_dual_pdf_path=None,
                                total_seconds=1)
@@ -201,7 +200,7 @@ def test_distinct_dual_outputs_are_merged_to_document_specific_names(monkeypatch
 def test_same_part_paths_are_merged_once_and_explicitly_aliased(monkeypatch, tmp_path):
     merger = ResultMerger(merge_config(tmp_path))
     calls = []
-    monkeypatch.setattr(merger, "_merge_pdfs", lambda paths, name, tag: calls.append(paths) or tmp_path / name)
+    monkeypatch.setattr(merger, "_merge_pdfs", lambda paths, name, **_kwargs: calls.append(paths) or tmp_path / name)
     result = merger.merge_results({0: part(mono="one.pdf", mono_plain="one.pdf"),
                                    1: part(mono="two.pdf", mono_plain="two.pdf")})
     assert result.mono_pdf_path == result.no_watermark_mono_pdf_path
@@ -218,7 +217,7 @@ def test_single_output_name_follows_original_mode(monkeypatch, tmp_path, mode, o
     config.watermark_output_mode = mode
     config.only_parse_generate_pdf = only_parse
     merger = ResultMerger(config)
-    monkeypatch.setattr(merger, "_merge_pdfs", lambda paths, name, tag: tmp_path / name)
+    monkeypatch.setattr(merger, "_merge_pdfs", lambda _paths, name, **_kwargs: tmp_path / name)
     result = merger.merge_results({0: part(mono="one.pdf", mono_plain="one.pdf")})
     assert result.mono_pdf_path == result.no_watermark_mono_pdf_path == tmp_path / filename
 
@@ -238,7 +237,7 @@ def test_both_mode_requires_two_distinct_part_outputs(monkeypatch, tmp_path):
 def test_merge_failure_is_not_returned_as_another_output(monkeypatch, tmp_path):
     merger = ResultMerger(merge_config(tmp_path))
 
-    def merge(paths, name, tag):
+    def merge(_paths, name, tag):
         if tag == "merged_no_watermark_mono":
             raise OSError("synthetic merge failure")
         return tmp_path / name
@@ -252,7 +251,7 @@ def test_later_output_conflict_is_detected_before_any_merge(monkeypatch, tmp_pat
     merger = ResultMerger(merge_config(tmp_path))
     existing = tmp_path / "synthetic.no_watermark.zh.mono.pdf"
     existing.write_bytes(b"previous output")
-    monkeypatch.setattr(merger, "_merge_pdfs", lambda *args, **kwargs: pytest.fail("must preflight all outputs"))
+    monkeypatch.setattr(merger, "_merge_pdfs", lambda *_args, **_kwargs: pytest.fail("must preflight all outputs"))
     with pytest.raises(FileExistsError):
         merger.merge_results({0: part(mono="watermarked.pdf", mono_plain="plain.pdf")})
     assert existing.read_bytes() == b"previous output"

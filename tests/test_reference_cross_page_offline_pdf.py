@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-
 FRAGMENTS = (
     "3. Reed, C. A title that continues",
     "across pages. Journal 3, 50-60 (2022).",
@@ -27,7 +26,8 @@ def test_offline_cross_page_pdf_pipeline(tmp_path, monkeypatch, debug):
     from babeldoc.assets.embedding_assets_metadata import EMBEDDING_FONT_METADATA
     from babeldoc.const import CACHE_FOLDER
     from babeldoc.format.pdf.high_level import translate
-    from babeldoc.format.pdf.translation_config import TranslationConfig, WatermarkOutputMode
+    from babeldoc.format.pdf.translation_config import TranslationConfig
+    from babeldoc.format.pdf.translation_config import WatermarkOutputMode
     from babeldoc.translator.translator import BaseTranslator
 
     family = assets.get_font_family("zh")
@@ -39,7 +39,7 @@ def test_offline_cross_page_pdf_pipeline(tmp_path, monkeypatch, debug):
     if missing or not assets.verify_file(model, assets.DOCLAYOUT_YOLO_DOCSTRUCTBENCH_IMGSZ1024ONNX_SHA3_256):
         pytest.skip("requires locally cached, verified BabelDOC fonts and layout model")
 
-    def blocked(*args, **kwargs):
+    def blocked(*_args, **_kwargs):
         raise OSError("network access is forbidden in this offline test")
 
     original_connect = socket.socket.connect
