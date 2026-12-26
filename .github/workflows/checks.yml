@@ -201,6 +201,7 @@ jobs:
               raise SystemExit("Python network guard failed")
 
           tests = [
+              "test_baseline_isolation.py::TestCandidatePublication",
               "test_cross_page_config.py",
               "test_cross_page_ordinary_entry.py",
               "test_cross_page_llm_atomicity.py",
