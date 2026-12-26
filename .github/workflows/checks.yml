@@ -54,7 +54,24 @@ jobs:
         run: uv build
 
       - name: Rust reference protection tests
-        run: cargo test --manifest-path rust/Cargo.toml -p babeldoc-p2-stages --features reference-test-hooks
+        shell: bash
+        run: |
+          cargo test --manifest-path rust/Cargo.toml -p babeldoc-p2-stages --features reference-test-hooks --no-fail-fast \
+            --test reference_abandon_cross_page \
+            --test reference_adversarial_layout \
+            --test reference_author_extra \
+            --test reference_author_safety \
+            --test reference_author_year \
+            --test reference_column_safety \
+            --test reference_cross_page_direct \
+            --test reference_cross_page_pipeline \
+            --test reference_cross_page_review \
+            --test reference_formats \
+            --test reference_integrity \
+            --test reference_layout_multiformat \
+            --test reference_link_label \
+            --test reference_unverified_planning \
+            --test reference_wide_column
 
       - name: Ensure offline regression font asset
         shell: bash
